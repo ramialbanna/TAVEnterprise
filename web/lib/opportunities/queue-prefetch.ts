@@ -14,7 +14,7 @@ import type { AppUser } from "@/lib/app-api/schemas";
 import { queryKeys } from "@/lib/query";
 
 import { DEFAULT_QUEUE_VIEW } from "./queue-views";
-import { DEFAULT_PAGE_SIZE } from "./table-preferences";
+import { DEFAULT_PAGE_SIZE, DEFAULT_SORT, readSortPreference } from "./table-preferences";
 
 /** List + tab revisit cache — NEXT_STEPS #43 / #58. */
 export const QUEUE_LIST_STALE_TIME_MS = 60_000;
@@ -35,13 +35,14 @@ export function queueListFilter(
   return {
     limit: opts?.limit ?? DEFAULT_PAGE_SIZE,
     offset: opts?.offset ?? 0,
-    sort: opts?.sort ?? "received_desc",
+    // The buyer's saved sort, so a Home → queue prefetch is a cache hit.
+    sort: opts?.sort ?? readSortPreference(),
     view,
   };
 }
 
 export function queueCountFilter(view: OpportunityView): OpportunitiesPageFilter {
-  return { limit: 1, offset: 0, sort: "received_desc", view };
+  return { limit: 1, offset: 0, sort: DEFAULT_SORT, view };
 }
 
 export function viewerFetchOptions(

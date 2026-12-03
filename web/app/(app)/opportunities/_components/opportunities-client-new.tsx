@@ -1,9 +1,9 @@
 "use client";
 
-import { startTransition, useCallback, useEffect, useState } from "react";
+import { startTransition, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Sparkles, type LucideIcon } from "lucide-react";
+import { AlertCircle, ArrowUp, Sparkles, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -31,10 +31,18 @@ import {
   DEFAULT_QUEUE_VIEW,
   formatQueueSummaryLine,
 } from "@/lib/opportunities/queue-views";
-import { DEFAULT_PAGE_SIZE } from "@/lib/opportunities/table-preferences";
-import { OPPORTUNITIES_REFETCH_MS, queryKeys } from "@/lib/query";
+import { useNewRowTracker } from "@/lib/opportunities/new-row-tracker";
+import {
+  DEFAULT_PAGE_SIZE,
+  DEFAULT_SORT,
+  readSortPreference,
+  writeSortPreference,
+} from "@/lib/opportunities/table-preferences";
+import { formatRelativeTime } from "@/lib/format";
+import { OPPORTUNITIES_REFETCH_MS, opportunitiesRefetchInterval, queryKeys } from "@/lib/query";
 import { cn } from "@/lib/utils";
 import { ErrorState, UnavailableState } from "@/components/data-state";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -47,11 +55,14 @@ import { OpportunitiesTourNew } from "./opportunities-tour-new";
 import { ManualSubmitDialog } from "./manual-submit-dialog";
 import type { OpportunityRow } from "@/lib/app-api/schemas";
 
+// Poll every 15s while visible and every 60s while the tab is hidden, so the
+// queue is close to current when the buyer comes back. Returning to the tab is
+// handled by the visibility effect below (refetch if older than one interval).
 const LIST_POLL = {
   staleTime: QUEUE_LIST_STALE_TIME_MS,
-  refetchInterval: OPPORTUNITIES_REFETCH_MS,
-  refetchIntervalInBackground: false,
-  refetchOnWindowFocus: true,
+  refetchInterval: opportunitiesRefetchInterval,
+  refetchIntervalInBackground: true,
+  refetchOnWindowFocus: false,
 } as const;
 
 const QUEUE_VIEWS = new Set<OpportunityView>([
@@ -113,6 +124,23 @@ function QueueStatCard({
   );
 }
 
+/** "Updated 12s ago" / "Refreshing…" so buyers can see the queue is live. */
+function QueueFreshness({ updatedAt, fetching }: { updatedAt: number; fetching: boolean }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 5_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (fetching) {
+    return <span className="text-xs text-muted-foreground">Refreshing…</span>;
+  }
+  if (!updatedAt) return null;
+  const seconds = Math.max(0, Math.round((Math.max(now, updatedAt) - updatedAt) / 1000));
+  const label =
+    seconds < 60 ? `${seconds}s ago` : formatRelativeTime(new Date(updatedAt).toISOString());
+  return <span className="text-xs text-muted-foreground">Updated {label}</span>;
+}
+
 function QueueSummaryStats({ needsYou, newToday }: { needsYou: number; newToday: number }) {
   const summaryLine = formatQueueSummaryLine({ needsYou, newToday });
   const [needsPart, todayPart] = summaryLine.split(" · ", 2) as [string, string];
@@ -149,7 +177,8 @@ export function OpportunitiesClientNew({
   const [selected, setSelected] = useState<OpportunityRow | null>(null);
   const [offset, setOffset] = useState(0);
   const [limit, setLimit] = useState(DEFAULT_PAGE_SIZE);
-  const [sort, setSort] = useState<OpportunitySort>("received_desc");
+  const [sort, setSort] = useState<OpportunitySort>(readSortPreference);
+  const tableTopRef = useRef<HTMLDivElement>(null);
   const [claimFeedbackRow, setClaimFeedbackRow] = useState<OpportunityRow | null>(null);
   const [dismissTarget, setDismissTarget] = useState<OpportunityRow | null>(null);
 
@@ -188,7 +217,7 @@ export function OpportunitiesClientNew({
     view === initialView &&
     offset === 0 &&
     limit === DEFAULT_PAGE_SIZE &&
-    sort === "received_desc";
+    sort === DEFAULT_SORT;
 
   const meQuery = useQuery({
     queryKey: queryKeys.appMe,
@@ -202,7 +231,9 @@ export function OpportunitiesClientNew({
     queryKey: queryKeys.opportunitiesPage(listFilter, viewerUserId),
     queryFn: () => listOpportunitiesPage(listFilter, viewerOpts),
     initialData: matchesInitialFetch ? initial : undefined,
-    enabled: view !== "mine" || meQuery.isSuccess,
+    // Wait for /me: the key includes the viewer id, so fetching before it lands
+    // ran the (slow) queue request twice on every page load.
+    enabled: view === "mine" ? meQuery.isSuccess : meQuery.isFetched,
     ...LIST_POLL,
     // Keep prior tab rows visible while the next view loads (#43) — avoids
     // unmounting the queue shell (which felt like a "dead" double-click, #52).
@@ -241,6 +272,20 @@ export function OpportunitiesClientNew({
     prefetchHomeCounts(queryClient, { me: meQuery.data });
   }, [meQuery.data, queryClient]);
 
+  // Coming back to the tab: refresh right away if the queue is older than one poll.
+  const { dataUpdatedAt, refetch: refetchList } = query;
+  const { refetch: refetchCounts } = countsQuery;
+  useEffect(() => {
+    function onVisibilityChange() {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - dataUpdatedAt < OPPORTUNITIES_REFETCH_MS) return;
+      void refetchList();
+      void refetchCounts();
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [dataUpdatedAt, refetchCounts, refetchList]);
+
   const claimMutation = useMutation({
     mutationFn: (row: OpportunityRow) => claimOpportunity(row.id),
     onSuccess: (result, row) => {
@@ -276,6 +321,17 @@ export function OpportunitiesClientNew({
 
   const result = query.data;
   const showingPlaceholder = query.isPlaceholderData === true;
+  const rowIds = result?.ok === true ? result.data.items.map((row) => row.id) : undefined;
+  const { freshIds, freshCount, clearFresh } = useNewRowTracker(
+    rowIds,
+    `${view}|${sort}|${offset}|${limit}|${viewerUserId ?? ""}`,
+    !showingPlaceholder,
+  );
+
+  function showNewRows() {
+    tableTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    clearFresh();
+  }
   const claimActor = meQuery.data?.ok ? meQuery.data.data : null;
 
   const counts = countsQuery.data?.ok === true ? countsQuery.data.data : undefined;
@@ -314,6 +370,7 @@ export function OpportunitiesClientNew({
   }
 
   function handleSortChange(nextSort: OpportunitySort) {
+    writeSortPreference(nextSort);
     setSort(nextSort);
     setOffset(0);
   }
@@ -378,7 +435,7 @@ export function OpportunitiesClientNew({
         <ManualSubmitDialog />
       </div>
 
-      <Card>
+      <Card ref={tableTopRef} className="scroll-mt-4">
         <CardHeader className="space-y-3 pb-2">
           <CardTitle className="text-sm font-medium text-muted-foreground">
             {PAGE_COPY.queueSummaryTitle}
@@ -404,6 +461,24 @@ export function OpportunitiesClientNew({
             limit={limit}
             sort={sort}
             loading={query.isLoading && !showingPlaceholder}
+            freshIds={freshIds}
+            toolbarStart={
+              <div className="flex items-center gap-3">
+                <QueueFreshness updatedAt={query.dataUpdatedAt} fetching={query.isFetching} />
+                {freshCount > 0 ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={showNewRows}
+                    className="h-7 border-emerald-500/50 bg-emerald-500/10 text-xs text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                  >
+                    <ArrowUp className="size-3.5" />
+                    {freshCount} new {freshCount === 1 ? "lead" : "leads"}
+                  </Button>
+                ) : null}
+              </div>
+            }
             selectedId={selected?.id ?? null}
             claimActor={claimActor}
             claimPendingId={claimMutation.isPending ? (claimMutation.variables?.id ?? null) : null}
