@@ -17,7 +17,15 @@ export type TableColumnId =
 
 export type TableDensity = "comfortable" | "compact";
 
-export const DEFAULT_PAGE_SIZE = 500;
+/**
+ * Rows per queue page. 500 rendered ~19k DOM nodes and a ~700 KB response per
+ * 15s poll, which made the page sluggish; 100 keeps a full day's newest leads on
+ * page one and uses the pager for the rest.
+ */
+export const DEFAULT_PAGE_SIZE = 100;
+
+/** Newest listings first: what buyers scan for. */
+export const DEFAULT_SORT: OpportunitySort = "posted_desc";
 
 export const SORT_OPTIONS: readonly { value: OpportunitySort; label: string }[] = [
   { value: "posted_desc", label: "Listed (newest first)" },
@@ -50,6 +58,30 @@ export const TABLE_COLUMNS: readonly {
 
 const COLUMN_STORAGE_KEY = "tav.opportunities.new.columns";
 const DENSITY_STORAGE_KEY = "tav.opportunities.new.density";
+const SORT_STORAGE_KEY = "tav.opportunities.new.sort";
+
+function isOpportunitySort(value: unknown): value is OpportunitySort {
+  return SORT_OPTIONS.some((option) => option.value === value);
+}
+
+/** The buyer's last sort choice, or {@link DEFAULT_SORT}. Safe on the server. */
+export function readSortPreference(): OpportunitySort {
+  if (typeof window === "undefined") return DEFAULT_SORT;
+  try {
+    const stored = window.localStorage.getItem(SORT_STORAGE_KEY);
+    return isOpportunitySort(stored) ? stored : DEFAULT_SORT;
+  } catch {
+    return DEFAULT_SORT;
+  }
+}
+
+export function writeSortPreference(sort: OpportunitySort): void {
+  try {
+    window.localStorage.setItem(SORT_STORAGE_KEY, sort);
+  } catch {
+    // Storage full or blocked: the choice still applies for this visit.
+  }
+}
 
 export function defaultColumnVisibility(): Record<TableColumnId, boolean> {
   return Object.fromEntries(TABLE_COLUMNS.map((col) => [col.id, col.defaultVisible])) as Record<

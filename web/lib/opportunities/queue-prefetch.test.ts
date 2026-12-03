@@ -66,7 +66,7 @@ describe("queue-prefetch", () => {
     expect(queueListFilter("needs_action")).toEqual({
       limit: DEFAULT_PAGE_SIZE,
       offset: 0,
-      sort: "received_desc",
+      sort: "posted_desc",
       view: "needs_action",
     });
   });
@@ -75,7 +75,7 @@ describe("queue-prefetch", () => {
     expect(queueCountFilter("mine")).toEqual({
       limit: 1,
       offset: 0,
-      sort: "received_desc",
+      sort: "posted_desc",
       view: "mine",
     });
   });
@@ -88,7 +88,7 @@ describe("queue-prefetch", () => {
         {
           limit: DEFAULT_PAGE_SIZE,
           offset: 0,
-          sort: "received_desc",
+          sort: "posted_desc",
           view: "needs_action",
         },
         { viewerUserId: "u1", viewerDisplayName: "Alex" },

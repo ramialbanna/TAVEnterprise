@@ -19,6 +19,17 @@ export const SYSTEM_STATUS_REFETCH_MS = 30_000;
 /** Poll interval for the opportunities queue while the page is open. */
 export const OPPORTUNITIES_REFETCH_MS = 15_000;
 
+/** Slower poll while the queue tab is hidden, so it is not stale when the buyer comes back. */
+export const OPPORTUNITIES_BACKGROUND_REFETCH_MS = 60_000;
+
+/** Queue poll interval for the tab's current visibility. */
+export function opportunitiesRefetchInterval(): number {
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+    return OPPORTUNITIES_BACKGROUND_REFETCH_MS;
+  }
+  return OPPORTUNITIES_REFETCH_MS;
+}
+
 /** Default row cap shared by Analytics + Historical (must match query keys). */
 export const HISTORICAL_SALES_DEFAULT_LIMIT = 100;
 

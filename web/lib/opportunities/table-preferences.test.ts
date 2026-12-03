@@ -2,9 +2,12 @@ import { describe, expect, it, beforeEach } from "vitest";
 
 import {
   DEFAULT_PAGE_SIZE,
+  DEFAULT_SORT,
   defaultColumnVisibility,
   readColumnVisibility,
+  readSortPreference,
   writeColumnVisibility,
+  writeSortPreference,
 } from "./table-preferences";
 
 beforeEach(() => {
@@ -12,8 +15,23 @@ beforeEach(() => {
 });
 
 describe("table-preferences", () => {
-  it("loads the full queue instead of a 25-row page", () => {
-    expect(DEFAULT_PAGE_SIZE).toBe(500);
+  it("pages the queue 100 rows at a time", () => {
+    expect(DEFAULT_PAGE_SIZE).toBe(100);
+  });
+
+  it("sorts by listed time (newest first) by default", () => {
+    expect(DEFAULT_SORT).toBe("posted_desc");
+    expect(readSortPreference()).toBe("posted_desc");
+  });
+
+  it("remembers the sort choice", () => {
+    writeSortPreference("spread_desc");
+    expect(readSortPreference()).toBe("spread_desc");
+  });
+
+  it("ignores an unknown stored sort", () => {
+    window.localStorage.setItem("tav.opportunities.new.sort", "bogus");
+    expect(readSortPreference()).toBe(DEFAULT_SORT);
   });
 
   it("defaults hide region and last seen", () => {
