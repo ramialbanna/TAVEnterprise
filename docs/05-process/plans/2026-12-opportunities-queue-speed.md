@@ -111,7 +111,7 @@ optional. Confirm with a grep of the table components before removing.
 
 ## Rollout
 
-0. **Prerequisite: get production's code into `main`.** The live Worker runs the 24-region
+0. **Prerequisite (done 2026-12-03, PR #75 merged): get production's code into `main`.** The live Worker runs the 24-region
    change from an uncommitted local tree (migration `0084_all_fb_scraper_regions` applied
    2026-11-30). Open PR #75 carries the same code but as migration `0085` with
    `NOT VALID` constraints. Deploying anything from `main` today would **drop those 24
@@ -158,9 +158,12 @@ current version, check `/health` after. No secret is read, listed or changed. Ro
   15 s is fine for now.
 - Pruning `maxbuy_recommendations` (644k rows, 735 MB) and `raw_listings` (12 GB).
 
-## Decisions needed
+## Decisions
 
-1. **How far back should All go?** Proposed: 7 days of active leads (same as Worth a look).
-   Today it is effectively ~5 days and shrinking.
-2. **OK to reconcile and merge PR #75 first** (prerequisite 0)?
-3. **Migration route:** Supabase SQL editor (you run it) or the MCP `apply_migration` (I run it)?
+1. **All tab:** buyers don't use it, so no extra work goes into it. It shows whatever the
+   7-day candidate query returns. The priority is **Needs action** (last 24 h, unchanged)
+   and Mine. (Decided 2026-12-03.)
+2. **PR #75 first:** done. Reconciled and merged 2026-12-03 (`ef8994a`); `main` now matches
+   the production Worker's region code.
+3. **Migration route:** still open. Supabase SQL editor (you run it) or the MCP
+   `apply_migration` (I run it)?
