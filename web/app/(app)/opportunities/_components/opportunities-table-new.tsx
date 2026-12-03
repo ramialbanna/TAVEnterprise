@@ -51,6 +51,9 @@ import { OpportunityRowActionsNew, SpreadSignalCell } from "./opportunity-row-ac
 /** Rows the TAV-owned Facebook scraper sent: a 4px indigo left edge. The row background stays as-is. */
 const TAV_SCRAPER_EDGE_CLASS = "shadow-[inset_4px_0_0_var(--color-indigo-500)]";
 
+/** Rows that arrived by polling since the buyer opened this view (see useNewRowTracker). */
+const FRESH_ROW_CLASS = "bg-emerald-500/10 transition-colors duration-1000";
+
 const ROW_PADDING: Record<TableDensity, string> = {
   comfortable: "px-3 py-2.5",
   compact: "px-3 py-1.5",
@@ -150,6 +153,8 @@ export function OpportunitiesTableNew({
   onClaim,
   onDismiss,
   queueView,
+  freshIds,
+  toolbarStart,
 }: {
   rows: OpportunityRow[];
   total: number;
@@ -168,6 +173,10 @@ export function OpportunitiesTableNew({
   onClaim: (row: OpportunityRow) => void;
   onDismiss: (row: OpportunityRow) => void;
   queueView: OpportunityView;
+  /** Ids to highlight as newly arrived. */
+  freshIds?: ReadonlySet<string>;
+  /** Left side of the toolbar (freshness label, new-rows pill). */
+  toolbarStart?: React.ReactNode;
 }) {
   const [columnVisibility, setColumnVisibility] = useState(() =>
     typeof window === "undefined" ? defaultColumnVisibility() : readColumnVisibility(),
@@ -287,54 +296,57 @@ export function OpportunitiesTableNew({
   return (
     <TooltipProvider delayDuration={300}>
       <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            Sort by
-            <select
-              className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              value={sort}
-              onChange={(event) => onSortChange(event.target.value as OpportunitySort)}
-              aria-label="Sort opportunities"
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-h-8">{toolbarStart}</div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              Sort by
+              <select
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                value={sort}
+                onChange={(event) => onSortChange(event.target.value as OpportunitySort)}
+                aria-label="Sort opportunities"
+              >
+                {SORT_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <DropdownMenu open={columnsOpen} onOpenChange={setColumnsOpen}>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" size="sm" variant="outline" aria-label="Choose columns">
+                  <Columns3 className="size-4" />
+                  Columns
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuLabel>Show columns</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {TABLE_COLUMNS.filter((col) => col.hideable).map((col) => (
+                  <DropdownMenuCheckboxItem
+                    key={col.id}
+                    checked={columnVisibility[col.id]}
+                    onCheckedChange={(checked) => setColumnVisible(col.id, checked === true)}
+                  >
+                    {col.label}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={toggleDensity}
+              aria-pressed={density === "compact"}
             >
-              {SORT_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <DropdownMenu open={columnsOpen} onOpenChange={setColumnsOpen}>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" size="sm" variant="outline" aria-label="Choose columns">
-                <Columns3 className="size-4" />
-                Columns
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48">
-              <DropdownMenuLabel>Show columns</DropdownMenuLabel>
-              <DropdownMenuSeparator />
-              {TABLE_COLUMNS.filter((col) => col.hideable).map((col) => (
-                <DropdownMenuCheckboxItem
-                  key={col.id}
-                  checked={columnVisibility[col.id]}
-                  onCheckedChange={(checked) => setColumnVisible(col.id, checked === true)}
-                >
-                  {col.label}
-                </DropdownMenuCheckboxItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={toggleDensity}
-            aria-pressed={density === "compact"}
-          >
-            {density === "comfortable" ? "Compact rows" : "Comfortable rows"}
-          </Button>
+              {density === "comfortable" ? "Compact rows" : "Comfortable rows"}
+            </Button>
+          </div>
         </div>
 
         <div className="overflow-auto rounded-lg border border-border">
@@ -355,6 +367,7 @@ export function OpportunitiesTableNew({
             <tbody>
               {rows.map((row) => {
                 const selected = selectedId === row.id;
+                const fresh = freshIds?.has(row.id) === true;
                 const detailHref = `/opportunities/${row.id}`;
 
                 function openDetail(event?: {
@@ -397,8 +410,10 @@ export function OpportunitiesTableNew({
                     }}
                     data-selected={selected ? "true" : undefined}
                     data-tav-scraper={row.fromTavScraper ? "true" : undefined}
+                    data-fresh={fresh ? "true" : undefined}
                     className={cn(
                       "cursor-pointer border-b border-border last:border-0 hover:bg-muted/40 focus:outline-none focus-visible:bg-muted/60",
+                      fresh && FRESH_ROW_CLASS,
                       selected && "bg-muted/60",
                     )}
                   >
@@ -411,6 +426,7 @@ export function OpportunitiesTableNew({
                           row.fromTavScraper && colIndex === 0 && TAV_SCRAPER_EDGE_CLASS,
                         )}
                       >
+                        {fresh && colIndex === 0 ? <span className="sr-only">New. </span> : null}
                         {renderCell(col.id, row, detailHref)}
                       </td>
                     ))}
