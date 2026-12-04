@@ -48,6 +48,8 @@ import {
   LOCK_TIMEOUT_MS,
 } from "../cache/constants";
 import { getMmrMileageData } from "../../../../src/scoring/mmrMileage";
+import { preferExactTrimItem } from "../../../../src/valuation/manheimPayloadItem";
+import { extractMmrAdjustedValue } from "../../../../src/valuation/manheimResponseParser";
 import { CacheLockError, IntelligenceError } from "../errors";
 import { log } from "../utils/logger";
 import type { LogFields } from "../utils/logger";
@@ -159,6 +161,28 @@ function resolveLookupMileage(input: MmrLookupInput, now: Date): LookupMileage {
 }
 
 /**
+ * YMM only: value the trim that was asked for.
+ *
+ * Cox YMM search returns every trim that starts with the requested body name
+ * ("4D HATCHBACK SPORT" also returns "4D HATCHBACK SPORT TOURING", sometimes
+ * first), and every payload parser reads `items[0]`. Move the exact-trim item
+ * first and recompute `mmr_value` from it. Applied to fresh results and to
+ * cached envelopes, so entries cached before this fix are corrected on read.
+ * Returns the same envelope when nothing changes (VIN, no exact match, etc.).
+ */
+export function preferRequestedTrim(
+  input: MmrLookupInput,
+  envelope: MmrResponseEnvelope,
+): MmrResponseEnvelope {
+  if (input.kind !== "ymm" || envelope.mmr_payload === undefined) return envelope;
+  const payload = preferExactTrimItem(envelope.mmr_payload, input.trim);
+  if (payload === envelope.mmr_payload) return envelope;
+  const value = extractMmrAdjustedValue(payload);
+  if (value === null) return envelope;
+  return { ...envelope, ok: true, mmr_value: value, mmr_payload: payload };
+}
+
+/**
  * Run a cached, single-flight Manheim MMR lookup.
  *
  * Resolution order:
@@ -233,7 +257,10 @@ export async function performMmrLookup(
           latencyMs,
           kpi: true,
         });
-        const envelope: MmrResponseEnvelope = { ...cached, cache_hit: true };
+        const envelope: MmrResponseEnvelope = {
+          ...preferRequestedTrim(args.input, cached),
+          cache_hit: true,
+        };
         await writePersistenceRecords(deps, {
           requestId, input: args.input, userCtx, envelope,
           cacheHit: true, forceRefresh, retryCount: 0, latencyMs, outcome: "hit",
@@ -274,7 +301,10 @@ export async function performMmrLookup(
               latencyMs,
               kpi: true,
             });
-            const envelope: MmrResponseEnvelope = { ...recheck, cache_hit: true };
+            const envelope: MmrResponseEnvelope = {
+          ...preferRequestedTrim(args.input, recheck),
+          cache_hit: true,
+        };
             await writePersistenceRecords(deps, {
               requestId, input: args.input, userCtx, envelope,
               cacheHit: true, forceRefresh, retryCount: 0, latencyMs, outcome: "hit",
@@ -316,13 +346,7 @@ export async function performMmrLookup(
                 ...(coxAdj !== undefined ? { adjustments: coxAdj } : {}),
               });
 
-        const ttl =
-          result.mmr_value === null
-            ? NEGATIVE_CACHE_TTL_SECONDS
-            : POSITIVE_CACHE_TTL_SECONDS;
-        const expiresAt = new Date(Date.now() + ttl * 1000).toISOString();
-
-        const envelope: MmrResponseEnvelope = {
+        const built: MmrResponseEnvelope = preferRequestedTrim(args.input, {
           ok:                  result.mmr_value !== null,
           mmr_value:           result.mmr_value,
           mileage_used:        lookupMileage.envelopeValue,
@@ -330,10 +354,18 @@ export async function performMmrLookup(
           cache_hit:           false,
           source:              "manheim",
           fetched_at:          result.fetched_at,
-          expires_at:          expiresAt,
+          expires_at:          null,
           mmr_payload:         result.payload,
           error_code:          null,
           error_message:       null,
+        });
+        const ttl =
+          built.mmr_value === null
+            ? NEGATIVE_CACHE_TTL_SECONDS
+            : POSITIVE_CACHE_TTL_SECONDS;
+        const envelope: MmrResponseEnvelope = {
+          ...built,
+          expires_at: new Date(Date.now() + ttl * 1000).toISOString(),
         };
 
         // Adjustment lookups skip cache — do not overwrite the base VIN/YMM entry.
@@ -400,7 +432,10 @@ export async function performMmrLookup(
         latencyMs,
         kpi: true,
       });
-      const envelope: MmrResponseEnvelope = { ...afterWait, cache_hit: true };
+      const envelope: MmrResponseEnvelope = {
+          ...preferRequestedTrim(args.input, afterWait),
+          cache_hit: true,
+        };
       await writePersistenceRecords(deps, {
         requestId, input: args.input, userCtx, envelope,
         cacheHit: true, forceRefresh, retryCount: 0, latencyMs, outcome: "hit",
