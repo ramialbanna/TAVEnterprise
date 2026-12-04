@@ -177,8 +177,11 @@ async function fetchMmrForSession(
   const adj = opts?.adjustments ?? EMPTY_MMR_ADJUSTMENTS;
 
   try {
+    // Always send the adjustments' odometer (seeded from the listing's mileage).
+    // Without it Cox values the car at its average odometer, which can be tens of
+    // thousands of miles off and swing MMR and Max buy by thousands of dollars.
+    const request = buildMmrRecomputeRequest(session, adj);
     if (refresh) {
-      const request = buildMmrRecomputeRequest(session, adj);
       const refreshFlag = { refresh_valuation: true as const };
       const signal = AbortSignal.timeout(REFRESH_TIMEOUT_MS);
       if (session.kind === "vin") {
@@ -200,14 +203,9 @@ async function fetchMmrForSession(
     }
 
     if (session.kind === "vin") {
-      return await postMmrVin({ vin: session.vin });
+      return await postMmrVin(request as MmrVinRequest);
     }
-    return await postMmrYmm({
-      year: Number(session.selection.year),
-      make: session.selection.make,
-      model: session.selection.model,
-      style: session.selection.style,
-    });
+    return await postMmrYmm(request as MmrYmmRequest);
   } catch {
     return mmrTransportError();
   }
@@ -546,7 +544,9 @@ export function OpportunityValuationBlock({
     let cancelled = false;
 
     void (async () => {
-      const mmrRes = await fetchMmrForSession(session);
+      const mmrRes = await fetchMmrForSession(session, {
+        adjustments: initialMmrAdjustments(opportunity),
+      });
       if (cancelled || requestId !== lookupRequestIdRef.current) return;
 
       if (!mmrRes.ok) {

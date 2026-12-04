@@ -266,6 +266,64 @@ describe("OpportunityValuationBlock", () => {
         String(c[0]).includes("/api/app/maxbuy/evaluate"),
       ),
     ).toBe(false);
+    const ymmCall = fetchSpy.mock.calls.find((c) => String(c[0]).includes("/api/app/mmr/ymm"));
+    expect(JSON.parse(String(ymmCall?.[1]?.body))).not.toHaveProperty("mileage");
+  });
+
+  it("sends the listing mileage on the first Y/M/M/S MMR lookup", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/app/mmr/ymm")) {
+        return ok({
+          mmrValue: 14000,
+          confidence: "medium",
+          method: "year_make_model",
+          year: 2019,
+          make: "Honda",
+          model: "Accord",
+          trim: "EX",
+          mileageUsed: 32000,
+          adjustedMmr: 16000,
+          rangeLow: 15000,
+          rangeHigh: 17000,
+        });
+      }
+      return ok({});
+    });
+
+    renderWithClient(
+      <OpportunityValuationBlock opportunity={makeDetail({ vin: null, price: null })} />,
+    );
+
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some((c) => String(c[0]).includes("/api/app/mmr/ymm")),
+      ).toBe(true),
+    );
+    const ymmCall = fetchSpy.mock.calls.find((c) => String(c[0]).includes("/api/app/mmr/ymm"));
+    expect(JSON.parse(String(ymmCall?.[1]?.body))).toEqual({
+      year: 2019,
+      make: "Honda",
+      model: "Accord",
+      style: "EX",
+      mileage: 32000,
+    });
+  });
+
+  it("sends the listing mileage on the first VIN MMR lookup", async () => {
+    const fetchSpy = mockFetchForVin();
+    renderWithClient(<OpportunityValuationBlock opportunity={makeDetail()} />);
+
+    await waitFor(() =>
+      expect(
+        fetchSpy.mock.calls.some((c) => String(c[0]).includes("/api/app/mmr/vin")),
+      ).toBe(true),
+    );
+    const vinCall = fetchSpy.mock.calls.find((c) => String(c[0]).includes("/api/app/mmr/vin"));
+    expect(JSON.parse(String(vinCall?.[1]?.body))).toEqual({
+      vin: "1HGBH41JXMN109123",
+      mileage: 32000,
+    });
   });
 
   it("shows saved ingest MMR when live identity cannot auto-run (item 54)", () => {
