@@ -527,4 +527,96 @@ describe("performMmrLookup", () => {
     expect(completion?.cacheHit).toBe(false);
     expect(completion?.lockAttempted).toBe(false);
   });
+
+  // ── Exact-trim item selection (YMM) ──────────────────────────────────────────
+
+  // Cox prefix search for "4D HATCHBACK SPORT" lists SPORT TOURING first.
+  const CIVIC_INPUT: MmrLookupInput = {
+    kind: "ymm", year: 2021, make: "HONDA", model: "CIVIC", trim: "4D HATCHBACK SPORT", mileage: 32_110,
+  };
+  const civicPayload = {
+    count: 2,
+    items: [
+      {
+        description:     { trim: "4D HATCHBACK SPORT TOURING" },
+        adjustedPricing: { wholesale: { above: 27000, below: 21700, average: 24300 } },
+      },
+      {
+        description:     { trim: "4D HATCHBACK SPORT" },
+        adjustedPricing: { wholesale: { above: 19500, below: 17050, average: 18250 } },
+      },
+    ],
+  };
+
+  it("YMM live result: values the exact trim, and caches the corrected envelope", async () => {
+    const deps = makeDeps();
+    deps.cache.get.mockResolvedValue(null);
+    deps.lock.acquire.mockResolvedValue(true);
+    deps.client.lookupByYmm.mockResolvedValue({
+      mmr_value: 24_300, payload: civicPayload, fetched_at: "2026-12-04T15:00:00.000Z", retryCount: 0,
+    } satisfies ManheimYmmResponse);
+
+    const result = await performMmrLookup({ input: CIVIC_INPUT, requestId: "req-trim-1" }, deps);
+
+    expect(result.mmr_value).toBe(18_250);
+    expect(result.ok).toBe(true);
+    const items = (result.mmr_payload as { items: Array<{ description: { trim: string } }> }).items;
+    expect(items.map((i) => i.description.trim)).toEqual([
+      "4D HATCHBACK SPORT",
+      "4D HATCHBACK SPORT TOURING",
+    ]);
+    const cachedArg = deps.cache.set.mock.calls[0]?.[1] as MmrResponseEnvelope;
+    expect(cachedArg.mmr_value).toBe(18_250);
+    expect(deps.cache.set.mock.calls[0]?.[2]).toBe(POS_TTL);
+  });
+
+  it("YMM cache hit written before the fix: corrected on read", async () => {
+    const deps = makeDeps();
+    deps.cache.get.mockResolvedValue({
+      ...cachedEnvelope, mmr_value: 24_300, mileage_used: 32_110, mmr_payload: civicPayload,
+    });
+
+    const result = await performMmrLookup({ input: CIVIC_INPUT, requestId: "req-trim-2" }, deps);
+
+    expect(result.cache_hit).toBe(true);
+    expect(result.mmr_value).toBe(18_250);
+    expect(deps.client.lookupByYmm).not.toHaveBeenCalled();
+  });
+
+  it("YMM cache hit after lock wait: corrected on read", async () => {
+    const deps = makeDeps();
+    deps.cache.get
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ ...cachedEnvelope, mmr_value: 24_300, mmr_payload: civicPayload });
+    deps.lock.acquire.mockResolvedValue(false);
+    deps.lock.wait.mockResolvedValue(undefined);
+
+    const result = await performMmrLookup({ input: CIVIC_INPUT, requestId: "req-trim-3" }, deps);
+
+    expect(result.mmr_value).toBe(18_250);
+  });
+
+  it("YMM with no exact trim match: envelope unchanged (today's items[0] behaviour)", async () => {
+    const deps = makeDeps();
+    const cached = { ...cachedEnvelope, mmr_value: 24_300, mmr_payload: civicPayload };
+    deps.cache.get.mockResolvedValue(cached);
+
+    const result = await performMmrLookup(
+      { input: { ...CIVIC_INPUT, trim: "4D HATCHBACK" }, requestId: "req-trim-4" },
+      deps,
+    );
+
+    expect(result.mmr_value).toBe(24_300);
+    expect(result.mmr_payload).toBe(civicPayload);
+  });
+
+  it("VIN cache hit: never reordered, even if the payload has several trims", async () => {
+    const deps = makeDeps();
+    deps.cache.get.mockResolvedValue({ ...cachedEnvelope, mmr_value: 24_300, mmr_payload: civicPayload });
+
+    const result = await performMmrLookup({ input: VIN_INPUT, requestId: "req-trim-5" }, deps);
+
+    expect(result.mmr_value).toBe(24_300);
+    expect(result.mmr_payload).toBe(civicPayload);
+  });
 });

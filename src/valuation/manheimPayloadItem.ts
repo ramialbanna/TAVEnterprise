@@ -134,3 +134,67 @@ function lowerStr(value: unknown): string | null {
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed.toLowerCase() : null;
 }
+
+/** Audit marker added at the payload root when {@link preferExactTrimItem} reorders items. */
+export interface TavItemSelection {
+  by: "exact_trim";
+  requested_trim: string;
+  original_index: number;
+}
+
+/**
+ * Move the item whose trim exactly matches the requested trim to `items[0]`.
+ *
+ * Cox YMM search (`/search/{year}/{make}/{model}/{trim}`) returns every trim that
+ * starts with the requested body name — "4D HATCHBACK SPORT" also returns
+ * "4D HATCHBACK SPORT TOURING", sometimes first. All payload parsers read
+ * `items[0]` when no `bestMatch` flag is present, so without this the
+ * valuation silently uses another trim.
+ *
+ * Exact match only (case-insensitive, whitespace collapsed). Returns the same
+ * payload object — no change — when there is no `items[]`, fewer than two
+ * items, a `bestMatch` flag, no exact match, more than one exact match, or the
+ * exact item is already first. Otherwise returns a shallow copy with the exact
+ * item first, the others in their original order, and a `tav_item_selection`
+ * marker for audit.
+ */
+export function preferExactTrimItem<T>(payload: T, trim: string | null | undefined): T {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  const record = payload as Record<string, unknown>;
+  const items = record.items;
+  if (!Array.isArray(items) || items.length < 2) return payload;
+
+  const wanted = normalizeTrim(trim);
+  if (!wanted) return payload;
+
+  let matchIndex = -1;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (obj.bestMatch === true) return payload;
+    const description =
+      obj.description && typeof obj.description === "object" && !Array.isArray(obj.description)
+        ? (obj.description as Record<string, unknown>)
+        : null;
+    if (normalizeTrim(description?.trim ?? obj.trim) === wanted) {
+      if (matchIndex !== -1) return payload; // ambiguous — keep today's behaviour
+      matchIndex = i;
+    }
+  }
+  if (matchIndex <= 0) return payload;
+
+  const reordered = [items[matchIndex], ...items.filter((_, i) => i !== matchIndex)];
+  const selection: TavItemSelection = {
+    by: "exact_trim",
+    requested_trim: typeof trim === "string" ? trim : "",
+    original_index: matchIndex,
+  };
+  return { ...record, items: reordered, tav_item_selection: selection } as T;
+}
+
+function normalizeTrim(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const collapsed = value.trim().replace(/\s+/g, " ").toLowerCase();
+  return collapsed.length > 0 ? collapsed : null;
+}
