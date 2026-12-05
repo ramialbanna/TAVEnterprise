@@ -3,11 +3,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Flag } from "lucide-react";
 import { toast } from "sonner";
 
 import {
   assignOpportunity,
   claimOpportunity,
+  dismissOpportunity,
   evaluateOpportunity,
   getAppMe,
   patchOpportunity,
@@ -16,6 +18,10 @@ import {
 import { codeMessage, type ApiResult } from "@/lib/app-api";
 import type { MutatableWorkflowStatus, OpportunityDetail } from "@/lib/app-api/schemas";
 import { PAGE_COPY } from "@/lib/copy/opportunities-labels";
+import {
+  isSuppressedFromActiveQueue,
+  type DismissReasonCode,
+} from "@/lib/opportunities/dismiss-reasons";
 import {
   getPrimaryWorkflowAction,
   getSecondaryWorkflowActions,
@@ -29,6 +35,7 @@ import { CollapsibleBlock } from "@/components/ui/collapsible-block";
 import { OpportunityClaimBanner, resolveClaimBannerState } from "./opportunity-claim-banner";
 import { OpportunityContactInfoBlock } from "./opportunity-contact-info-block";
 import { OpportunityDetailHero } from "./opportunity-detail-hero";
+import { DismissOpportunityDialog } from "./dismiss-opportunity-dialog";
 import { OpportunityListingBlock } from "./opportunity-listing-block";
 import { OpportunityListingMirrorBlock } from "./opportunity-listing-mirror-block";
 import { OpportunityWorkflowStepper } from "./opportunity-workflow-stepper";
@@ -152,6 +159,28 @@ export function OpportunityDetailClientNew({
     },
   });
 
+  const [dismissOpen, setDismissOpen] = useState(false);
+
+  // Flag bad lead from the deal page — same call and reasons as the queue's flag
+  // button. On success the lead leaves everyone's queue, so go back to it.
+  const dismissMutation = useMutation({
+    mutationFn: (input: { reason: DismissReasonCode; notes?: string }) =>
+      dismissOpportunity(opportunity.id, input),
+    onSuccess: (result) => {
+      if (result.ok) {
+        toast.success("Flagged as bad lead");
+        setDismissOpen(false);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.opportunity(opportunity.id) });
+        void queryClient.invalidateQueries({ queryKey: ["opportunities"] });
+        void queryClient.invalidateQueries({ queryKey: ["opportunities-page"] });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.opportunityCounts });
+        router.push("/opportunities");
+        return;
+      }
+      toast.error(codeMessage(result.error));
+    },
+  });
+
   const patchMutation = useMutation({
     mutationFn: (body: Parameters<typeof patchOpportunity>[1]) =>
       patchOpportunity(opportunity.id, body),
@@ -173,6 +202,7 @@ export function OpportunityDetailClientNew({
   const me = meQuery.data?.ok ? meQuery.data.data : null;
   const canClaim = me?.role === "admin" || me?.role === "closer";
   const canMutate = canMutateWorkflow(me, opportunity);
+  const canDismiss = canClaim && !isSuppressedFromActiveQueue(opportunity.status);
   const claimActive = isClaimActive(opportunity.claimExpiresAt);
   const claimOwnerIsMe =
     opportunity.claimedBy === me?.displayName || opportunity.claimedBy === me?.id;
@@ -212,7 +242,8 @@ export function OpportunityDetailClientNew({
     claimMutation.isPending ||
     statusMutation.isPending ||
     assignMutation.isPending ||
-    patchMutation.isPending;
+    patchMutation.isPending ||
+    dismissMutation.isPending;
 
   function runPrimaryAction() {
     if (primaryAction.kind === "claim") {
@@ -235,8 +266,8 @@ export function OpportunityDetailClientNew({
   }, [primaryAction, pending]);
 
   const heroSecondaryActions = useMemo(
-    () =>
-      secondaryActions.map((action) => (
+    () => [
+      ...secondaryActions.map((action) => (
         <Button
           key={action.status}
           size="sm"
@@ -247,8 +278,24 @@ export function OpportunityDetailClientNew({
           {action.label}
         </Button>
       )),
+      ...(canDismiss
+        ? [
+            <Button
+              key="flag-bad-lead"
+              size="sm"
+              variant="outline"
+              className="text-destructive hover:text-destructive"
+              disabled={pending}
+              onClick={() => setDismissOpen(true)}
+            >
+              <Flag className="size-3.5" aria-hidden />
+              Flag bad lead
+            </Button>,
+          ]
+        : []),
+    ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [secondaryActions, pending],
+    [secondaryActions, pending, canDismiss],
   );
 
   const claimBannerState = resolveClaimBannerState({
@@ -263,6 +310,17 @@ export function OpportunityDetailClientNew({
         opportunity={opportunity}
         primaryAction={heroPrimaryAction}
         secondaryActions={heroSecondaryActions}
+      />
+
+      <DismissOpportunityDialog
+        open={dismissOpen}
+        onOpenChange={setDismissOpen}
+        vehicleLabel={
+          [opportunity.year, opportunity.make, opportunity.model].filter(Boolean).join(" ") ||
+          opportunity.title
+        }
+        pending={dismissMutation.isPending}
+        onSubmit={(payload) => dismissMutation.mutate(payload)}
       />
 
       <OpportunityClaimBanner state={claimBannerState} />
