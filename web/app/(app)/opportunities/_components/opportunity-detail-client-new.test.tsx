@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -11,9 +11,11 @@ const refresh = vi.fn();
 const patchOpportunity = vi.fn();
 const getAppMe = vi.fn();
 const evaluateOpportunity = vi.fn();
+const dismissOpportunity = vi.fn();
+const push = vi.fn();
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ refresh, push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ refresh, push, replace: vi.fn() }),
 }));
 
 vi.mock("sonner", () => ({
@@ -28,6 +30,7 @@ vi.mock("@/lib/app-api/client", () => ({
   claimOpportunity: vi.fn(),
   assignOpportunity: vi.fn(),
   updateOpportunityStatus: vi.fn(),
+  dismissOpportunity: (...args: unknown[]) => dismissOpportunity(...args),
   // VIN decode on Save (#48) — must resolve or the vehicle block never PATCHes.
   postMmrVin: vi.fn(async () => ({
     ok: true,
@@ -234,5 +237,83 @@ describe("OpportunityDetailClientNew — VIN save (#49)", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("VIN")).toHaveValue(savedVin);
     });
+  });
+});
+
+describe("OpportunityDetailClientNew — flag bad lead from the deal page", () => {
+  function meWithRole(role: "closer" | "admin" | "viewer") {
+    getAppMe.mockResolvedValue({
+      ok: true,
+      data: {
+        id: "user-1",
+        email: "closer@texasautovalue.com",
+        displayName: "Closer One",
+        role,
+        active: true,
+      },
+    });
+  }
+
+  beforeEach(() => {
+    getAppMe.mockReset();
+    evaluateOpportunity.mockReset();
+    dismissOpportunity.mockReset();
+    push.mockReset();
+    evaluateOpportunity.mockResolvedValue({ ok: true, data: makeDetail() });
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("flags the lead with the picked reason and goes back to the queue", async () => {
+    const user = userEvent.setup();
+    meWithRole("closer");
+    dismissOpportunity.mockResolvedValue({ ok: true, data: makeDetail({ status: "bad_lead" }) });
+
+    renderDetail(makeDetail());
+
+    await user.click(await screen.findByRole("button", { name: "Flag bad lead" }));
+    await user.click(screen.getByRole("radio", { name: "Price out of range" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Flag bad lead" }));
+
+    await waitFor(() =>
+      expect(dismissOpportunity).toHaveBeenCalledWith("listing-1", {
+        reason: "bad_price",
+        notes: undefined,
+      }),
+    );
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/opportunities"));
+  });
+
+  it("stays on the page when flagging fails", async () => {
+    const user = userEvent.setup();
+    meWithRole("admin");
+    dismissOpportunity.mockResolvedValue({ ok: false, kind: "error", error: "db_error" });
+
+    renderDetail(makeDetail());
+
+    await user.click(await screen.findByRole("button", { name: "Flag bad lead" }));
+    await user.click(screen.getByRole("radio", { name: "Dealer" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Flag bad lead" }));
+
+    await waitFor(() => expect(dismissOpportunity).toHaveBeenCalled());
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("hides the button for viewers", async () => {
+    meWithRole("viewer");
+    renderDetail(makeDetail());
+    await waitFor(() => expect(getAppMe).toHaveBeenCalled());
+    await screen.findByText("2019 Honda Accord");
+    expect(screen.queryByRole("button", { name: "Flag bad lead" })).not.toBeInTheDocument();
+  });
+
+  it("hides the button when the lead is already flagged", async () => {
+    meWithRole("closer");
+    renderDetail(makeDetail({ status: "bad_lead" }));
+    await waitFor(() => expect(evaluateOpportunity).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Flag bad lead" })).not.toBeInTheDocument();
   });
 });
