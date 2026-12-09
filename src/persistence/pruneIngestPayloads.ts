@@ -4,28 +4,62 @@ import { log, logError } from "../logging/logger";
 /** Keep this many days of raw Apify payloads and schema-drift samples. */
 export const INGEST_PAYLOAD_RETENTION_DAYS = 14;
 
+/** Row cap per database call. The function also stops itself after ~4 seconds. */
+export const PRUNE_MAX_RAW_DELETES_PER_CALL = 25000;
+
+/**
+ * Calls per cron run. Each call is its own short transaction (the Data API
+ * cancels a statement after 8 seconds), so one slow call cannot undo the rest.
+ * 60 calls is about five minutes and several hundred thousand rows.
+ */
+export const PRUNE_MAX_CALLS = 60;
+
 export type PruneIngestPayloadsResult = {
   driftDeleted: number;
   rawDeleted: number;
+  /** Database calls made this run. */
+  calls: number;
+  /** True when old rows were still left after the last call. */
+  hasMore: boolean;
 };
 
 export async function pruneIngestPayloads(
   db: SupabaseClient,
   retentionDays: number = INGEST_PAYLOAD_RETENTION_DAYS,
+  maxCalls: number = PRUNE_MAX_CALLS,
 ): Promise<PruneIngestPayloadsResult> {
-  const { data, error } = await db.rpc("prune_ingest_payloads", {
-    retention_days: retentionDays,
-    max_raw_deletes: 25000,
-  });
-  if (error) {
-    logError("persistence", "prune_ingest_payloads.failed", error);
-    throw error;
-  }
-  const row = (data ?? {}) as { drift_deleted?: number; raw_deleted?: number };
-  const result = {
-    driftDeleted: Number(row.drift_deleted ?? 0),
-    rawDeleted: Number(row.raw_deleted ?? 0),
+  const result: PruneIngestPayloadsResult = {
+    driftDeleted: 0,
+    rawDeleted: 0,
+    calls: 0,
+    hasMore: false,
   };
+
+  while (result.calls < maxCalls) {
+    const { data, error } = await db.rpc("prune_ingest_payloads", {
+      retention_days: retentionDays,
+      max_raw_deletes: PRUNE_MAX_RAW_DELETES_PER_CALL,
+    });
+    if (error) {
+      // Earlier calls already committed; say how far this run got.
+      logError("persistence", "prune_ingest_payloads.failed", error);
+      log("prune_ingest_payloads.stopped_early", { ...result });
+      throw error;
+    }
+    const row = (data ?? {}) as {
+      drift_deleted?: number;
+      raw_deleted?: number;
+      has_more?: boolean;
+    };
+    const rawDeleted = Number(row.raw_deleted ?? 0);
+    result.calls += 1;
+    result.driftDeleted += Number(row.drift_deleted ?? 0);
+    result.rawDeleted += rawDeleted;
+    result.hasMore = row.has_more === true;
+    // Done, or a call that removed nothing: do not spin.
+    if (!result.hasMore || rawDeleted === 0) break;
+  }
+
   log("prune_ingest_payloads.complete", { ...result, kpi: true });
   return result;
 }

@@ -54,7 +54,7 @@ describe("scheduled() — daily cron jobs", () => {
       yearsSynced: [2020],
       rowCount: 100,
     });
-    vi.mocked(pruneIngestPayloads).mockResolvedValue({ driftDeleted: 10, rawDeleted: 20 });
+    vi.mocked(pruneIngestPayloads).mockResolvedValue({ driftDeleted: 10, rawDeleted: 20, calls: 1, hasMore: false });
     vi.mocked(closeStaleSourceRuns).mockResolvedValue({ closed: 4 });
 
     await worker.scheduled(event, env, ctx);
@@ -89,7 +89,7 @@ describe("scheduled() — daily cron jobs", () => {
       expect.objectContaining({
         jobName: "prune_ingest_payloads",
         status: "ok",
-        detail: { driftDeleted: 10, rawDeleted: 20 },
+        detail: { driftDeleted: 10, rawDeleted: 20, calls: 1, hasMore: false },
       }),
     );
     expect(vi.mocked(recordCronRunSafe)).toHaveBeenCalledWith(
@@ -125,7 +125,7 @@ describe("scheduled() — daily cron jobs", () => {
   it("records catalog sync failure without failing the stale sweep cron", async () => {
     vi.mocked(runStaleSweep).mockResolvedValue({ updated: 2 });
     vi.mocked(runCoxCatalogSync).mockRejectedValue(new Error("catalog timeout"));
-    vi.mocked(pruneIngestPayloads).mockResolvedValue({ driftDeleted: 0, rawDeleted: 0 });
+    vi.mocked(pruneIngestPayloads).mockResolvedValue({ driftDeleted: 0, rawDeleted: 0, calls: 1, hasMore: false });
     vi.mocked(closeStaleSourceRuns).mockResolvedValue({ closed: 0 });
 
     await worker.scheduled(event, env, ctx);
