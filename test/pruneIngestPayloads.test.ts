@@ -39,10 +39,26 @@ describe("pruneIngestPayloads", () => {
   it("stops at the call cap and reports rows are still left", async () => {
     const { db, rpc } = makeDb([more(10), more(10), more(10), more(10)]);
 
-    const result = await pruneIngestPayloads(db, 14, 3);
+    const result = await pruneIngestPayloads(db, 14, { maxCalls: 3 });
 
     expect(rpc).toHaveBeenCalledTimes(3);
     expect(result).toEqual({ driftDeleted: 0, rawDeleted: 30, calls: 3, hasMore: true });
+  });
+
+  it("stops when the time budget is spent and reports rows are still left", async () => {
+    const { db, rpc } = makeDb([more(10), more(10), more(10), more(10)]);
+    let clock = 0;
+    const now = () => {
+      const t = clock;
+      clock += 4000;
+      return t;
+    };
+
+    // Reads: start 0, then 4000 and 8000 before calls one and two, 12000 stops.
+    const result = await pruneIngestPayloads(db, 14, { maxRunMs: 10000, now });
+
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(result).toEqual({ driftDeleted: 0, rawDeleted: 20, calls: 2, hasMore: true });
   });
 
   it("does not spin when a call deletes nothing but rows remain", async () => {

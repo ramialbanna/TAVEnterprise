@@ -8,11 +8,22 @@ export const INGEST_PAYLOAD_RETENTION_DAYS = 14;
 export const PRUNE_MAX_RAW_DELETES_PER_CALL = 25000;
 
 /**
- * Calls per cron run. Each call is its own short transaction (the Data API
- * cancels a statement after 8 seconds), so one slow call cannot undo the rest.
- * 60 calls is about five minutes and several hundred thousand rows.
+ * Each call is its own short transaction (the Data API cancels a statement
+ * after 8 seconds), so one slow call cannot undo the rest. A run keeps calling
+ * until nothing old is left, the time budget is spent, or the call cap is hit.
+ * The first live call removed only 1,500 rows in 4 seconds, so the budget is
+ * time, not a small call count: 8 minutes leaves room inside the 15-minute
+ * cron limit for the other daily jobs.
  */
-export const PRUNE_MAX_CALLS = 60;
+export const PRUNE_MAX_RUN_MS = 8 * 60 * 1000;
+export const PRUNE_MAX_CALLS = 300;
+
+export type PruneIngestPayloadsOptions = {
+  maxCalls?: number;
+  maxRunMs?: number;
+  /** Clock, for tests. */
+  now?: () => number;
+};
 
 export type PruneIngestPayloadsResult = {
   driftDeleted: number;
@@ -26,8 +37,12 @@ export type PruneIngestPayloadsResult = {
 export async function pruneIngestPayloads(
   db: SupabaseClient,
   retentionDays: number = INGEST_PAYLOAD_RETENTION_DAYS,
-  maxCalls: number = PRUNE_MAX_CALLS,
+  options: PruneIngestPayloadsOptions = {},
 ): Promise<PruneIngestPayloadsResult> {
+  const maxCalls = options.maxCalls ?? PRUNE_MAX_CALLS;
+  const maxRunMs = options.maxRunMs ?? PRUNE_MAX_RUN_MS;
+  const now = options.now ?? Date.now;
+  const startedAt = now();
   const result: PruneIngestPayloadsResult = {
     driftDeleted: 0,
     rawDeleted: 0,
@@ -35,7 +50,7 @@ export async function pruneIngestPayloads(
     hasMore: false,
   };
 
-  while (result.calls < maxCalls) {
+  while (result.calls < maxCalls && now() - startedAt < maxRunMs) {
     const { data, error } = await db.rpc("prune_ingest_payloads", {
       retention_days: retentionDays,
       max_raw_deletes: PRUNE_MAX_RAW_DELETES_PER_CALL,
