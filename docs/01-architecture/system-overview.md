@@ -195,7 +195,7 @@ export type NormalizedListingInput = {
 ## 5. Validation Rules
 - Wrapper Zod schema: `source` ∈ allowed, `items` non-empty, `run_id` & `region` preferred.
 - Listing minimum: `source` + (`url` OR `sourceListingId`) + `title` + at least partial YMM (extracted from title if needed).
-- Invalid → `tav.filtered_out` (business reason), `tav.dead_letters` (transient/infra), or `tav.schema_drift_events` (unexpected shape). Known Facebook aliases (`isPending` / `isLive` / `isSold` / `isHidden`, YMMS, `creation_time`, comparable prices) are **not** drift — log each unseen field **once per ingest run**. `raw_listings` retention is **14 days** via `prune_ingest_payloads` (migration `0074`).
+- Invalid → `tav.filtered_out` (business reason), `tav.dead_letters` (transient/infra), or `tav.schema_drift_events` (unexpected shape). Known Facebook aliases (`isPending` / `isLive` / `isSold` / `isHidden`, YMMS, `creation_time`, comparable prices) are **not** drift — log each unseen field **once per ingest run**. `raw_listings` retention is **14 days** via `prune_ingest_payloads` (migrations `0074`, `0086`; the Worker calls it in short repeated transactions).
 - **Never silently drop.** Every rejection has a `reason_code`.
 
 ## 6. Deduplication Strategy
