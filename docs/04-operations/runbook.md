@@ -160,6 +160,20 @@ Workers Logs has one `ingest.seller_type` line per car.
 **To undo it:** empty the setting and deploy. New dealer cars are dropped again. Leads already
 saved stay, and the columns can stay.
 
+## Max Buy Refusals
+
+When the Max buy worker turns a car down, the main worker logs `app.maxbuy_async.failed` with a `reason`:
+
+- `validation_error (region: invalid_enum_value)`: `maxbuy-worker` is older than the region list. Redeploy it.
+- `invalid_vin (...)`: the VIN is wrong. Nothing to do.
+
+**When you add a region, redeploy `maxbuy-worker` as well as the main worker.** It is built with its own
+copy of the list. From 2026-11-16 to 2026-12-10 it refused every car sent from 39 newer regions.
+
+```
+npx wrangler deploy --config workers/maxbuy-worker/wrangler.toml --env production --keep-vars
+```
+
 ## Incident Response
 
 Treat these as high priority:

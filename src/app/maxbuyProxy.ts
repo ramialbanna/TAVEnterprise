@@ -96,6 +96,28 @@ export function maxbuySystemStatus(env: Env): {
 }
 
 /**
+ * Why the Max buy worker said no, short enough for a log line.
+ * A rejected field reads "validation_error (region: invalid_enum_value)". Zod's own
+ * message is left out: for region it lists every allowed value. Never throws.
+ */
+async function readRefusalReason(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as {
+      error?: string;
+      message?: string;
+      issues?: { path?: (string | number)[]; code?: string }[];
+    };
+    const detail = Array.isArray(body.issues)
+      ? body.issues.map((i) => `${i.path?.join(".") || "body"}: ${i.code ?? "invalid"}`).join(", ")
+      : body.message;
+    const error = body.error ?? "unknown";
+    return (detail ? `${error} (${detail})` : error).slice(0, 300);
+  } catch {
+    return "unreadable_response";
+  }
+}
+
+/**
  * Fire a MaxBuy evaluate in the background (for use with ctx.waitUntil after manual submit).
  * Silently no-ops when the flag is off, the worker is not configured, or the request fails.
  * Never throws — safe to pass directly to waitUntil.
@@ -126,7 +148,13 @@ export async function fireMaxbuyEvaluateBackground(
       : await fetch(url, init);
 
     if (!response.ok) {
-      log("app.maxbuy_async.failed", { status: response.status, vin: body["vin"] });
+      log("app.maxbuy_async.failed", {
+        status: response.status,
+        reason: await readRefusalReason(response),
+        vin: body["vin"],
+        region: body["region"],
+        normalizedListingId: body["normalized_listing_id"],
+      });
     } else {
       log("app.maxbuy_async.ok", { vin: body["vin"], normalizedListingId: body["normalized_listing_id"] });
     }
