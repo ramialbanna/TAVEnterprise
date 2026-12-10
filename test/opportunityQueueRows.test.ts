@@ -37,14 +37,19 @@ const workflow = (id: string, over: Row = {}): Row => ({
   last_evaluated_by_user_id: null, last_evaluated_at: null, assigned_to_name: null,
   claimed_by_name: null, last_evaluated_by_name: null, ...over,
 });
-const car = (l: Row, v: Row | null = null, ld: Row | null = null, w: Row | null = null, m: Row | null = null) =>
-  ({ listing: l, valuation: v, lead: ld, workflow: w, manual: m });
+/** Like the database function: empty fields are dropped. */
+const car = (l: Row, v: Row | null = null, ld: Row | null = null, w: Row | null = null, m: Row | null = null, b: Row | null = null) =>
+  JSON.parse(
+    JSON.stringify({ listing: l, valuation: v, lead: ld, workflow: w, manual: m, maxbuy: b }, (_k, x) => x ?? undefined),
+  ) as Row;
 
 const DEALER_URL = "https://www.facebook.com/marketplace/profile/123";
 
 const ACTIVE = {
   rows: [
-    car(listing("fresh"), valuation("fresh", 25_000), lead("fresh")),
+    car(listing("fresh"), valuation("fresh", 25_000), lead("fresh"), null, null, {
+      id: "rec-1", verdict: "buy", recommended_max_buy: 21_000, data_strength: "strong", created_at: ago(1),
+    }),
     car(listing("old", { last_seen_at: ago(100) }), valuation("old", 25_000), lead("old", { created_at: ago(100) })),
     car(
       listing("mine"), valuation("mine", 25_000), lead("mine", { created_at: ago(400), assigned_to: ME }),
@@ -102,14 +107,18 @@ describe("one-call queue", () => {
     }
   });
 
-  it("reads the queue once and asks other tables only for Max buy", async () => {
+  it("reads the whole queue, Max buy included, in one call", async () => {
     const { db, rpc, from } = fakeDb();
-    await listOpportunities(db, { engine: "sql", limit: 100, view: "needs_action", region: "dallas_tx" });
+    const page = await listOpportunities(db, { engine: "sql", limit: 100, view: "needs_action", region: "dallas_tx" });
     expect(rpc).toHaveBeenCalledTimes(1);
     expect(rpc).toHaveBeenCalledWith("opportunity_queue_rows", {
       p_flagged: false, p_source: null, p_region: "dallas_tx",
     });
-    expect(from.mock.calls.map(([table]) => table)).toEqual(["maxbuy_recommendations"]);
+    expect(from).not.toHaveBeenCalled();
+    expect(page.items.find((item) => item.id === "fresh")?.maxbuySummary).toMatchObject({
+      recommendationId: "rec-1", recommendedMaxBuy: 21_000,
+    });
+    expect(page.items.find((item) => item.id === "mine")?.maxbuySummary).toBeNull();
   });
 
   it("throws the database error instead of showing an empty queue", async () => {

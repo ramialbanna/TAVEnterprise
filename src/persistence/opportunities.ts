@@ -1156,8 +1156,7 @@ async function fetchMaxbuySummaries(
   db: SupabaseClient,
   listingIds: string[],
 ): Promise<Map<string, MaxbuySummary>> {
-  const out = new Map<string, MaxbuySummary>();
-  if (listingIds.length === 0) return out;
+  if (listingIds.length === 0) return new Map();
 
   const rows = (
     await Promise.all(
@@ -1172,7 +1171,12 @@ async function fetchMaxbuySummaries(
       }),
     )
   ).flat();
+  return toMaxbuySummaries(rows);
+}
 
+/** Rows must be newest first per listing. Only the first one is kept. */
+function toMaxbuySummaries(rows: Array<Record<string, unknown>>): Map<string, MaxbuySummary> {
+  const out = new Map<string, MaxbuySummary>();
   for (const row of rows) {
     const listingId = row.normalized_listing_id as string;
     if (!out.has(listingId)) {
@@ -1338,7 +1342,7 @@ async function loadQueueInOneCall(
     new Map(),
     queue.manualByListing,
     queue.workflowByListing,
-    new Map(),
+    toMaxbuySummaries(queue.maxbuyRows),
     { enabled: filter.scraperReviewMode === true },
   );
   return {
@@ -1394,7 +1398,7 @@ export async function listOpportunities(
   const viewed = applyViewFilter(filtered, filter, workflowByListing, blockedSellerLookup);
   sortOpportunityRows(viewed, filter.sort ?? "last_seen_desc");
   const page = paginateOpportunityRows(viewed, offset, filter.limit);
-  page.items = await attachMaxbuySummaries(db, page.items);
+  if (filter.engine !== "sql") page.items = await attachMaxbuySummaries(db, page.items);
   return page;
 }
 

@@ -142,7 +142,17 @@ AS $$
           ORDER BY m.created_at DESC
           LIMIT 1
         ) x
-      ) AS manual
+      ) AS manual,
+      (
+        SELECT row_to_json(x)
+        FROM (
+          SELECT r.id, r.verdict, r.recommended_max_buy, r.data_strength, r.created_at
+          FROM tav.maxbuy_recommendations r
+          WHERE r.normalized_listing_id = n.id
+          ORDER BY r.created_at DESC
+          LIMIT 1
+        ) x
+      ) AS maxbuy
     FROM listings n
   ),
   blocked AS (
@@ -158,7 +168,8 @@ AS $$
     JOIN tav.blocked_sellers b ON b.source = 'facebook' AND b.seller_key = k.seller_key
   )
   SELECT json_build_object(
-    'rows', COALESCE((SELECT json_agg(row_to_json(j)) FROM joined j), '[]'::json),
+    -- Empty fields are dropped to keep the response small.
+    'rows', COALESCE((SELECT json_agg(json_strip_nulls(row_to_json(j))) FROM joined j), '[]'::json),
     'blocked_seller_keys', COALESCE((SELECT json_agg(DISTINCT seller_key) FROM blocked), '[]'::json)
   );
 $$;

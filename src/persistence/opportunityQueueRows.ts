@@ -17,10 +17,12 @@ const QueueResultSchema = z.object({
   rows: z.array(
     z.object({
       listing: RowSchema.and(z.object({ id: z.string() })),
-      valuation: RowSchema.nullable(),
-      lead: RowSchema.nullable(),
-      workflow: RowSchema.nullable(),
-      manual: RowSchema.nullable(),
+      // The function drops empty fields, so a missing part means there is none.
+      valuation: RowSchema.optional(),
+      lead: RowSchema.optional(),
+      workflow: RowSchema.optional(),
+      manual: RowSchema.optional(),
+      maxbuy: RowSchema.optional(),
     }),
   ),
   blocked_seller_keys: z.array(z.string()),
@@ -40,6 +42,7 @@ export interface OpportunityQueueRows {
   leads: Array<Record<string, unknown>>;
   manualByListing: Map<string, ManualSubmissionContext>;
   workflowByListing: Map<string, WorkflowDisplayContext>;
+  maxbuyRows: Array<Record<string, unknown>>;
   blockedSellerLookup: BlockedSellerLookup;
 }
 
@@ -69,14 +72,16 @@ export function parseOpportunityQueueRows(data: unknown): OpportunityQueueRows {
     listings: [],
     valuations: [],
     leads: [],
+    maxbuyRows: [],
     manualByListing: new Map(),
     workflowByListing: new Map(),
     blockedSellerLookup: { keys: new Set(parsed.blocked_seller_keys) },
   };
-  for (const { listing, valuation, lead, workflow, manual } of parsed.rows) {
+  for (const { listing, valuation, lead, workflow, manual, maxbuy } of parsed.rows) {
     out.listings.push(listing);
     if (valuation) out.valuations.push(valuation);
     if (lead) out.leads.push(lead);
+    if (maxbuy) out.maxbuyRows.push({ ...maxbuy, normalized_listing_id: listing.id });
     if (workflow) out.workflowByListing.set(listing.id, toWorkflowDisplayContext(workflow));
     if (manual) out.manualByListing.set(listing.id, toManualContext(manual));
   }
