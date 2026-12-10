@@ -10,7 +10,16 @@ import { log, logError } from "../logging/logger";
 import { isConfiguredSecret } from "../types/envValidation";
 import { extractTitleTrim } from "./extractTitleTrim";
 import { resolveListingToCatalogForIngest } from "./resolveListingToCatalog";
-import type { CatalogMatchSuggestion } from "./resolveListingToCatalog";
+import type {
+  CatalogMatchSuggestion,
+  IngestListingCatalogResolution,
+} from "./resolveListingToCatalog";
+import {
+  catalogModelFitsListing,
+  chooseCatalogModel,
+  type CatalogModelChoice,
+  type CatalogModelEvidence,
+} from "./chooseCatalogModel";
 import { buildIngestCatalogOfflineDeps } from "./buildIngestCatalogOfflineDeps";
 import {
   resolveListingWithLLM,
@@ -77,6 +86,9 @@ export const LAST_RESORT_CLOSE_SCORE_DELTA = 10;
  *                          returned money from Cox, and they did not come from a
  *                          catalog-valid ladder hit. Listing garbage and unbookable
  *                          last-resort guesses stop here instead of becoming cox_no_data.
+ *   model_conflict       — Claude was unsure, the offline matcher named a different
+ *                          model, and the title supports neither; or nothing backed
+ *                          Claude up and the ad contradicts its model. Not priced.
  */
 export type MmrMissReason =
   | "not_configured"
@@ -96,7 +108,8 @@ export type MmrMissReason =
   | "envelope_invalid"
   | "llm_invalid_pick"
   | "llm_unavailable"
-  | "not_proven_bookable";
+  | "not_proven_bookable"
+  | "model_conflict";
 
 /**
  * Map an intel non-2xx response to a specific, actionable miss reason.
@@ -409,6 +422,77 @@ export function resolveLastResortCatalogPick(
   return null;
 }
 
+export type SettledModelDisagreement = {
+  /** Null when neither model is supported and the car must not be priced. */
+  resolved: IngestListingCatalogResolution | null;
+  /** Set when the two named different models, or agreed on one the ad contradicts. */
+  choice?: {
+    llmModel: string;
+    used: "llm" | "fallback" | "none";
+    reason: CatalogModelChoice["reason"] | "llm_style_never_booked" | "not_in_listing";
+  };
+};
+
+/**
+ * Claude's low-confidence pick used to lose to any offline match, so a seller's
+ * trim word could rename the car. Now the listing's own title decides.
+ *
+ * A pick Manheim has never priced usually returns no data. If both sides name
+ * the same vehicle, keep the offline row and its price. If the offline row is a
+ * different vehicle, no price beats that vehicle's price.
+ */
+export function settleModelDisagreement(
+  llmResolution: LlmYmmsResolution,
+  ladder: IngestListingCatalogResolution,
+  provenCombos: readonly ProvenBookableCombo[],
+  evidence: CatalogModelEvidence,
+): SettledModelDisagreement {
+  if (llmResolution.kind !== "llm_needs_review" || !llmResolution.canonical || !ladder.model) {
+    return { resolved: ladder };
+  }
+
+  const pick = llmResolution.canonical;
+  const { winner, reason } = chooseCatalogModel(pick.model, ladder.model, evidence);
+  const llmModel = pick.model;
+  const sameVehicle = reason === "same_model" || reason === "same_nameplate";
+  if (sameVehicle && !catalogModelFitsListing(llmModel, evidence)) {
+    return { resolved: null, choice: { llmModel, used: "none", reason: "not_in_listing" } };
+  }
+  if (reason === "same_model") return { resolved: ladder };
+
+  if (winner === "conflict") {
+    return { resolved: null, choice: { llmModel, used: "none", reason } };
+  }
+  if (winner === "fallback") {
+    return { resolved: ladder, choice: { llmModel, used: "fallback", reason } };
+  }
+
+  const booked = findProvenBookableCombo(provenCombos, pick);
+  if (!booked && provenCombos.length > 0 && ladder.style && reason === "same_nameplate") {
+    return {
+      resolved: ladder,
+      choice: { llmModel, used: "fallback", reason: "llm_style_never_booked" },
+    };
+  }
+
+  const { make, model, style } = booked ?? pick;
+  return {
+    resolved: {
+      make,
+      model,
+      style,
+      styleEstimated: true,
+      unmatched: [],
+      catalogConnected: true,
+      modelVariantAmbiguous: false,
+      ...(ladder.catalogMatchSuggestions && {
+        catalogMatchSuggestions: ladder.catalogMatchSuggestions,
+      }),
+    },
+    choice: { llmModel, used: "llm", reason },
+  };
+}
+
 async function writeLlmYmmsAudit(
   db: ReturnType<typeof getSupabaseClient>,
   params: Pick<MmrParams, "year" | "make" | "model" | "trim" | "title">,
@@ -533,7 +617,7 @@ async function performMmrCall(
 
     await writeLlmYmmsAudit(db, params, llmResolution, opts?.normalizedListingId);
 
-    const catalogResolved =
+    const ladderResolved: IngestListingCatalogResolution =
       llmResolution.kind === "alias_hit" ||
       llmResolution.kind === "offline_hit" ||
       llmResolution.kind === "llm_hit"
@@ -558,7 +642,7 @@ async function performMmrCall(
             catalogFetch,
             offlineDeps,
           );
-    catalogMatchSuggestions = catalogResolved.catalogMatchSuggestions;
+    catalogMatchSuggestions = ladderResolved.catalogMatchSuggestions;
     const ref = await loadMmrReferenceData(db);
     const normalized = normalizeMmrParams(
       {
@@ -577,6 +661,33 @@ async function performMmrCall(
     // than the catalog tree. Last-resort walks this set; listing-text fallback
     // is refused when the set is loaded and the tokens have never booked.
     const provenCombos = await loadProvenBookableForMake(db, year, make);
+
+    const settled = settleModelDisagreement(llmResolution, ladderResolved, provenCombos, {
+      title: params.title,
+      model,
+    });
+    if (settled.choice) {
+      log("ingest.mmr_model_disagreement", {
+        year,
+        make,
+        listing_model: model,
+        llm_model: settled.choice.llmModel,
+        fallback_model: ladderResolved.model,
+        used: settled.choice.used,
+        reason: settled.choice.reason,
+        kpi: true,
+      });
+    }
+    const modelConflict = {
+      kind: "miss" as const,
+      reason: "model_conflict" as const,
+      method: "year_make_model" as const,
+      normalizationConfidence: normalized.normalizationConfidence,
+      catalogMatchSuggestions,
+      ...mileageMeta,
+    };
+    if (!settled.resolved) return modelConflict;
+    const catalogResolved = settled.resolved;
 
     // Item 72 — the ladder used to abstain here even though the catalog for
     // this (year, make) was loaded and every legal style was in hand: 82% of
@@ -618,6 +729,27 @@ async function performMmrCall(
         catalogMatchSuggestions,
         ...mileageMeta,
       };
+    }
+
+    // Claude was unsure and no matcher backed it up. Without this check a plain
+    // F-150 was priced as a Lightning and became a lead.
+    if (
+      !catalogResolved.model &&
+      lastResort &&
+      llmResolution.kind === "llm_needs_review" &&
+      !catalogModelFitsListing(lastResort.model, { title: params.title, model })
+    ) {
+      log("ingest.mmr_model_disagreement", {
+        year,
+        make,
+        listing_model: model,
+        llm_model: llmResolution.canonical?.model ?? null,
+        fallback_model: lastResort.model,
+        used: "none",
+        reason: "not_in_listing",
+        kpi: true,
+      });
+      return modelConflict;
     }
 
     if (!catalogResolved.model && lastResort) {
