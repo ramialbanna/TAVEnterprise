@@ -10,6 +10,7 @@ import { EMPTY_REFERENCE, type ReferenceData } from "../src/valuation/normalizeM
 import { loadMmrReferenceData } from "../src/valuation/loadMmrReferenceData";
 import type { Env } from "../src/types/env";
 import { upsertMmrStyleAlias } from "../src/persistence/mmrStyleAliases";
+import { buildIngestCatalogOfflineDeps } from "../src/valuation/buildIngestCatalogOfflineDeps";
 import { loadProvenBookableForMake } from "../src/persistence/coxProvenBookable";
 import { insertLlmYmmsDecision } from "../src/persistence/llmYmmsDecisions";
 
@@ -1299,5 +1300,72 @@ describe("item 72 action 2 — proven-bookable gate", () => {
     const sentBody = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string) as Record<string, unknown>;
     expect(sentBody.model).toBe("1500");
     expect(sentBody.trim).toBe("4D Crew Cab Big Horn");
+  });
+});
+
+describe("Claude is unsure and the offline matcher names another model", () => {
+  const row = (make: string, year: number, model: string, style: string) => ({
+    year,
+    make,
+    model,
+    style,
+    searchText: "",
+    variantKind: "base",
+  });
+  const unsure = (make: string, model: string, style: string) => ({
+    kind: "llm_needs_review" as const,
+    proposal: { make, model, style, confidence: 0.4, reasoning: "unsure", needsReview: true },
+    canonical: { make, model, style },
+    catalogRowCount: 3,
+    latencyMs: 900,
+    anthropicModel: "claude-haiku-5-5",
+  });
+  const withTree = (rows: ReturnType<typeof row>[]) =>
+    vi.mocked(buildIngestCatalogOfflineDeps).mockReturnValueOnce({
+      hasTreeForYear: async () => true,
+      loadTreeRows: async () => rows,
+    } as unknown as ReturnType<typeof buildIngestCatalogOfflineDeps>);
+
+  // Facebook listing 1150816604405069: trim box said "rs 5", priced as an RS 5 at $22,700.
+  it("prices an A5 as an A5 when the seller typed RS 5 as the trim", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(ymmOk());
+    vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(loadMmrReferenceData).mockResolvedValueOnce(DEFAULT_REF);
+    withTree([
+      row("AUDI", 2019, "A5", "4D HATCHBACK PREMIUM"),
+      row("AUDI", 2019, "A5", "4D HATCHBACK PREMIUM PLUS"),
+      row("AUDI", 2019, "RS 5", "2D COUPE"),
+      row("AUDI", 2019, "RS 5", "4D HATCHBACK"),
+    ]);
+
+    const outcome = await getMmrLookupOutcome(
+      { year: 2019, make: "audi", model: "a5", trim: "rs 5", mileage: 90_000, title: "2019 Audi A5 · Hatchback Sedan 4D" },
+      BASE_ENV,
+      { llmResolution: unsure("AUDI", "A5", "4D HATCHBACK PREMIUM") },
+    );
+
+    expect(outcome.kind).toBe("hit");
+    const sent = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string) as Record<string, unknown>;
+    expect(sent).toMatchObject({ make: "AUDI", model: "A5", trim: "4D HATCHBACK PREMIUM" });
+  });
+
+  it("does not price a plain F-150 as a Lightning when nothing backs Claude up", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(loadMmrReferenceData).mockResolvedValueOnce(DEFAULT_REF);
+    withTree([
+      row("FORD", 2024, "F-150 LIGHTNING AWD ELEC", "4D SUPERCREW PRO"),
+      row("FORD", 2024, "F-150 POLICE RESPONDER 4WD V6", "4D SUPERCREW"),
+    ]);
+
+    const outcome = await getMmrLookupOutcome(
+      { year: 2024, make: "ford", model: "f-150", trim: "police supercrew 4wd", title: "2024 Ford F-150" },
+      BASE_ENV,
+      { llmResolution: unsure("FORD", "F-150 LIGHTNING AWD ELEC", "4D SUPERCREW PRO") },
+    );
+
+    expect(outcome).toMatchObject({ kind: "miss", reason: "model_conflict" });
+    const priced = fetchMock.mock.calls.filter(([url]) => String(url).includes("/mmr/"));
+    expect(priced).toEqual([]);
   });
 });
