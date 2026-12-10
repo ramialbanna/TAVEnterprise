@@ -130,6 +130,36 @@ Prefer rollback over uncertain hotfixes when a production incident begins immedi
 4. Verify `/health` and the affected smoke route.
 5. Open an incident note using `docs/incidents/incident-template.md`.
 
+## MMR-First Ingest (ADR 0006)
+
+`MMR_FIRST_REGIONS` in `wrangler.toml` lists the regions that price a car before checking its
+seller, and keep dealer cars. It is an ordinary setting, not a secret. Empty means the old order.
+Use region keys separated by commas, or `all`.
+
+**Before turning on any region:**
+
+1. Migration 0088 is applied. It must be there before the Worker that uses it.
+2. The Fly seller job is redeployed. The older version marks known-dealer cars as bad leads, which
+   would hide the new dealer leads.
+3. Before going past the first region, the Manheim lookup limit is settled.
+
+**To turn a region on or off:** change the setting under `[env.production.vars]`, merge, and deploy
+the main Worker. A value changed only in the Cloudflare dashboard is replaced on the next deploy.
+
+**Cars kept per seller type, per day:**
+
+```sql
+SELECT date_trunc('day', seller_type_at) AS day, seller_type, seller_type_source, count(*)
+FROM tav.normalized_listings
+WHERE seller_type_at > now() - interval '3 days'
+GROUP BY 1, 2, 3 ORDER BY 1 DESC, 4 DESC;
+```
+
+Workers Logs has one `ingest.seller_type` line per car.
+
+**To undo it:** empty the setting and deploy. New dealer cars are dropped again. Leads already
+saved stay, and the columns can stay.
+
 ## Incident Response
 
 Treat these as high priority:

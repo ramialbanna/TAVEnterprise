@@ -20,6 +20,7 @@ import {
   buildIngestMaxbuyEvaluateBody,
   scheduleIngestMaxbuyEvaluate,
 } from "./ingestMaxbuyEvaluate";
+import type { OnRetryPriced } from "./finishPricedListing";
 
 /** Same blast-radius cap as the cox_no_data retry pass. */
 export const MAX_RATE_LIMIT_RETRIES_PER_SLICE = 10;
@@ -55,8 +56,10 @@ export async function runMmrRateLimitRetryPass(params: {
   execCtx: ExecutionContext;
   candidates: readonly MmrRateLimitRetryCandidate[];
   ctx: LogContext;
+  /** MMR-first regions: finish the car (seller, lead, Max buy) once it has a price. */
+  onPriced?: OnRetryPriced;
 }): Promise<MmrRateLimitRetryPassResult> {
-  const { db, env, execCtx, candidates, ctx } = params;
+  const { db, env, execCtx, candidates, ctx, onPriced } = params;
 
   const slice = candidates.slice(0, MAX_RATE_LIMIT_RETRIES_PER_SLICE);
   let recovered = 0;
@@ -121,6 +124,11 @@ export async function runMmrRateLimitRetryPass(params: {
         },
         listingCtx,
       );
+
+      if (onPriced) {
+        await onPriced(candidate, outcome.result);
+        continue;
+      }
 
       const maxbuyBody = buildIngestMaxbuyEvaluateBody({
         normalizedListingId: candidate.normalizedListingId,

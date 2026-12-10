@@ -1,5 +1,5 @@
 import type { Env } from "../types/env";
-import type { BuyBoxRule, ScoredLead } from "../types/domain";
+import type { BuyBoxRule, NormalizedListingInput } from "../types/domain";
 import type { SupabaseClient } from "../persistence/supabase";
 import { withRetry } from "../persistence/retry";
 import type { SourceRunRecord } from "../persistence/sourceRuns";
@@ -17,35 +17,21 @@ import { suppressOpportunityForBlockedSeller } from "../persistence/opportunityW
 import {
   applyResolvedSeller,
   collectFacebookListingUrls,
+  collectFacebookSellerUrls,
   storedSellerForListing,
   type StoredSeller,
 } from "./listingSellerIdentity";
 import { upsertVehicleCandidate } from "../persistence/vehicleCandidates";
 import { linkNormalizedListingToCandidate } from "../persistence/duplicateGroups";
 import { fetchActiveBuyBoxRules } from "../persistence/buyBoxRules";
-import { upsertLead } from "../persistence/leads";
 import { writeValuationMissSnapshot } from "../persistence/valuationSnapshots";
 import { parseFacebookItem, detectFacebookDrift } from "../sources/facebook";
 import { parseCraigslistItem, detectCraigslistDrift } from "../sources/craigslist";
 import type { AdapterContext } from "../sources/facebook";
 import { takeUnseenDriftEvents, writeSchemaDrift } from "../persistence/schemaDrift";
 import { computeIdentityKey } from "../dedupe/fingerprint";
-import { computeStaleScore } from "../stale/scorer";
-import { computeDealScore } from "../scoring/deal";
-import { matchBuyBox } from "../scoring/buyBox";
-import {
-  computeFreshnessScore,
-  computeSourceConfidenceScore,
-  computeRegionScore,
-  computeFinalScore,
-} from "../scoring/lead";
-import { computeHybridBuyBoxScore } from "../scoring/hybrid";
-import { computeSegmentProfitScore } from "../scoring/segment";
-import { computeRegionDemandScore } from "../scoring/demand";
-import { getSegmentAvgMarginPct } from "../persistence/purchaseOutcomes";
-import { getDemandScoreForRegion } from "../persistence/marketDemandIndex";
-import { insertBuyBoxScoreAttribution } from "../persistence/buyBoxScoreAttributions";
 import { getMmrValue } from "../valuation/mmr";
+import type { MmrResult } from "../valuation/mmr";
 import { getMmrLookupOutcome, createLlmYmmsPrefetch } from "../valuation/workerClient";
 import type { MmrMissReason, LlmYmmsPrefetch } from "../valuation/workerClient";
 import {
@@ -62,6 +48,7 @@ import {
   isBlockedSeller,
   isRepeatSellerDealer,
   loadBlockedSellerLookup,
+  loadKnownDealerLookup,
   shouldPersistBlockedSeller,
   upsertBlockedSeller,
   type BlockedSellerLookup,
@@ -103,6 +90,15 @@ import {
 } from "./mmrRateLimitRetryPass";
 import type { LlmYmmsResolution } from "../valuation/resolveListingWithLLM";
 import type { IngestRequest } from "../validate";
+import type { SellerDecision } from "../persistence/sellerTypes";
+import { runFreeSellerChecks } from "./freeSellerChecks";
+import {
+  finishPricedListing,
+  type FinishPricedListingInput,
+  type OnRetryPriced,
+} from "./finishPricedListing";
+import { isMmrFirstRegion } from "./mmrFirst";
+import { scoreAndCreateLead } from "./scoreAndCreateLead";
 
 /** Wall-clock budget per ingest slice (single /ingest call or one Apify chunk). */
 export const BATCH_TIMEOUT_MS = 25_000;
@@ -140,6 +136,12 @@ export type RunIngestItemLoopParams = {
   loopDeadline?: number;
 };
 
+/**
+ * Retry passes run in `waitUntil`, which Cloudflare stops about 30 s after the
+ * response. Past this point they save the lead without a photo check.
+ */
+const RETRY_PHOTO_BUDGET_MS = 20_000;
+
 export function computeIngestLoopDeadline(nowMs: number = Date.now()): number {
   return nowMs + BATCH_TIMEOUT_MS - COMPLETION_RESERVE_MS;
 }
@@ -167,11 +169,15 @@ export async function runIngestItemLoop(
 
   const adapterCtx: AdapterContext = { region, scrapedAt: scraped_at, sourceRunId: run.id };
 
+  const mmrFirst = isMmrFirstRegion(env.MMR_FIRST_REGIONS, region);
+
   let blockedSellerLookup: BlockedSellerLookup | null = null;
-  try {
-    blockedSellerLookup = await loadBlockedSellerLookup(db, source, region);
-  } catch (err) {
-    logError("persistence", "ingest.blocked_sellers_load_failed", err, ctx);
+  if (!mmrFirst) {
+    try {
+      blockedSellerLookup = await loadBlockedSellerLookup(db, source, region);
+    } catch (err) {
+      logError("persistence", "ingest.blocked_sellers_load_failed", err, ctx);
+    }
   }
 
   let storedSellersByUrl = new Map<string, StoredSeller>();
@@ -187,11 +193,21 @@ export async function runIngestItemLoop(
     }
   }
 
+  if (mmrFirst) {
+    try {
+      const sellerUrls = collectFacebookSellerUrls(items, adapterCtx, storedSellersByUrl);
+      blockedSellerLookup = await loadKnownDealerLookup(db, source, sellerUrls);
+    } catch (err) {
+      logError("persistence", "ingest.blocked_sellers_load_failed", err, ctx);
+    }
+  }
+
   const llmInputs =
     getValuationLookupMode(env) === "worker"
       ? buildLlmYmmsPrefetchInputs(items, source, adapterCtx, blockedSellerLookup, {
           skipHeuristicDealers: env.SELLER_CLASSIFY_ENABLED === "true",
           storedSellersByUrl,
+          keepDealers: mmrFirst,
         })
       : null;
   if (llmInputs) {
@@ -215,6 +231,41 @@ export async function runIngestItemLoop(
   }
 
   let cachedRules = initialCachedRules;
+  const loadRules = async (): Promise<BuyBoxRule[]> => {
+    if (!cachedRules) {
+      try {
+        cachedRules = await fetchActiveBuyBoxRules(db);
+      } catch {
+        cachedRules = [];
+      }
+    }
+    return cachedRules;
+  };
+
+  const finishInput = (
+    normalizedListingId: string,
+    vehicleCandidateId: string | undefined,
+    listing: NormalizedListingInput,
+    freeSeller: SellerDecision | null,
+    mmrResult: MmrResult | null,
+    photoDeadline: number,
+  ): FinishPricedListingInput => ({
+    db,
+    env,
+    execCtx,
+    region,
+    normalizedListingId,
+    ...(vehicleCandidateId && { vehicleCandidateId }),
+    listing,
+    mmrResult,
+    freeSeller,
+    cachedClassification: sellerCacheByUrl.get(listing.url) ?? null,
+    photoDeadline,
+    loadRules,
+    ctx: { ...ctx, listingUrl: listing.url },
+  });
+  /** MMR-first: what a retry pass needs to finish a car once it has a price. */
+  const freeSellerByListing = new Map<string, SellerDecision | null>();
 
   let rawInserted = 0;
   let rejected = 0;
@@ -410,7 +461,9 @@ export async function runIngestItemLoop(
       continue;
     }
 
+    // MMR-first keeps dealer cars, so none of the five dealer checks below run.
     if (
+      !mmrFirst &&
       blockedSellerLookup &&
       isBlockedSeller(blockedSellerLookup, listing.sellerUrl, listing.sellerName)
     ) {
@@ -451,7 +504,7 @@ export async function runIngestItemLoop(
     }
 
     let listingCount = 0;
-    if (listing.sellerUrl) {
+    if (!mmrFirst && listing.sellerUrl) {
       try {
         listingCount = await countLiveFacebookListingsForSellerUrl(db, listing.sellerUrl, listing.url);
       } catch (err) {
@@ -511,7 +564,7 @@ export async function runIngestItemLoop(
     }
 
     const scrapedVehicle = source === "facebook" ? readScraperVehicle(item) : null;
-    if (scrapedVehicle?.dealership) {
+    if (!mmrFirst && scrapedVehicle?.dealership) {
       log(
         "ingest.dealer_listing_blocked",
         {
@@ -542,7 +595,7 @@ export async function runIngestItemLoop(
       continue;
     }
 
-    if (source === "facebook") {
+    if (!mmrFirst && source === "facebook") {
       try {
         const contactHit = await matchRepeatedListingContact(db, {
           listingUrl: listing.url,
@@ -605,7 +658,7 @@ export async function runIngestItemLoop(
       }
     }
 
-    if (env.SELLER_CLASSIFY_ENABLED === "true") {
+    if (!mmrFirst && env.SELLER_CLASSIFY_ENABLED === "true") {
       // A clean make/model and a profile URL still need the gallery. Frame one
       // can be a driveway while a later photo is the lot.
       const allowLlm = Date.now() + SELLER_CLASSIFY_TIMEOUT_MS < loopDeadline;
@@ -687,6 +740,17 @@ export async function runIngestItemLoop(
       }
     }
 
+    const freeSeller = mmrFirst
+      ? await runFreeSellerChecks({
+          db,
+          item,
+          listing,
+          knownDealers: blockedSellerLookup,
+          checkWording: env.SELLER_CLASSIFY_ENABLED === "true",
+          ctx: listingCtx,
+        })
+      : null;
+
     let normResult: { id: string; isNew: boolean; priceChanged: boolean; mileageChanged: boolean };
     try {
       normResult = await withRetry(() => upsertNormalizedListing(db, listing, run.id, rawId));
@@ -712,6 +776,8 @@ export async function runIngestItemLoop(
       }
     }
 
+    if (mmrFirst) freeSellerByListing.set(normResult.id, freeSeller);
+
     let vcId: string | undefined;
     try {
       const identityKey = computeIdentityKey(listing);
@@ -725,7 +791,7 @@ export async function runIngestItemLoop(
       logError("dedupe", "ingest.dedupe_failed", err, listingCtx);
     }
 
-    let mmrResult = null;
+    let mmrResult: MmrResult | null = null;
     let catalogMatchSuggestions: CatalogMatchSuggestion[] | undefined;
     let workerMiss: {
       reason: MmrMissReason;
@@ -959,166 +1025,58 @@ export async function runIngestItemLoop(
         }
       }
 
-      const maxbuyBody = buildIngestMaxbuyEvaluateBody({
-        normalizedListingId: normResult.id,
-        listing,
-        mmrResult,
-      });
+      // finishPricedListing does this once it knows the seller.
+      const maxbuyBody = mmrFirst
+        ? null
+        : buildIngestMaxbuyEvaluateBody({ normalizedListingId: normResult.id, listing, mmrResult });
       if (maxbuyBody) {
         scheduleIngestMaxbuyEvaluate(execCtx, env, maxbuyBody);
       }
     }
 
-    const staleResult = computeStaleScore(new Date(listing.scrapedAt));
-    const freshnessScore = computeFreshnessScore(staleResult.score);
-    const sourceConfidenceScore = computeSourceConfidenceScore(listing.source);
-    const regionScore = computeRegionScore(listing.region);
-    const dealScore = computeDealScore(listing.price, mmrResult?.mmrValue);
-
-    if (!cachedRules) {
-      try {
-        cachedRules = await fetchActiveBuyBoxRules(db);
-      } catch {
-        cachedRules = [];
-      }
-    }
-
-    const buyBoxMatch = matchBuyBox(listing, cachedRules, mmrResult?.mmrValue);
-    const buyBoxScore = buyBoxMatch?.score ?? 0;
-
-    let effectiveBuyBoxScore = buyBoxScore;
-    let segmentProfitScore = 50;
-    let regionDemandScore = 50;
-
-    if (env.HYBRID_BUYBOX_ENABLED === "true") {
-      try {
-        const marginPct = await getSegmentAvgMarginPct(db, {
-          year: listing.year,
-          make: listing.make,
-          model: listing.model,
-          mileageBucket:
-            listing.mileage != null ? Math.floor(listing.mileage / 10_000) * 10_000 : undefined,
+    const lead = mmrFirst
+      ? await finishPricedListing(finishInput(normResult.id, vcId, listing, freeSeller, mmrResult, loopDeadline))
+      : await scoreAndCreateLead({
+          db,
+          env,
+          region,
+          normalizedListingId: normResult.id,
+          ...(vcId && { vehicleCandidateId: vcId }),
+          listing,
+          mmrResult,
+          rules: await loadRules(),
+          leadRule: "grade",
+          ctx: listingCtx,
         });
-        segmentProfitScore = computeSegmentProfitScore(marginPct);
-      } catch (err) {
-        logError("scoring", "ingest.segment_score_failed", err, listingCtx);
-      }
-
-      try {
-        const demandScore = await getDemandScoreForRegion(db, listing.region ?? "", null);
-        regionDemandScore = computeRegionDemandScore(demandScore);
-      } catch (err) {
-        logError("scoring", "ingest.demand_score_failed", err, listingCtx);
-      }
-
-      effectiveBuyBoxScore = computeHybridBuyBoxScore(
-        buyBoxScore,
-        segmentProfitScore,
-        regionDemandScore,
-      );
-    }
-
-    const { finalScore, grade } = computeFinalScore({
-      dealScore,
-      buyBoxScore: effectiveBuyBoxScore,
-      freshnessScore,
-      regionScore,
-      sourceConfidenceScore,
-    });
-
-    const scoreComponents: Record<string, unknown> = {
-      rule_score: buyBoxScore,
-      segment_score: segmentProfitScore,
-      demand_score: regionDemandScore,
-      hybrid_score: effectiveBuyBoxScore,
-      deal_score: dealScore,
-      freshness_score: freshnessScore,
-      region_score: regionScore,
-      source_confidence_score: sourceConfidenceScore,
-    };
-
-    const scored: ScoredLead = {
-      dealScore,
-      buyBoxScore: effectiveBuyBoxScore,
-      freshnessScore,
-      regionScore,
-      sourceConfidenceScore,
-      finalScore,
-      grade,
-      reasonCodes: [],
-      matchedRuleId: buyBoxMatch?.ruleId,
-      matchedRuleVersion: buyBoxMatch?.ruleVersion,
-      valuationConfidence: mmrResult?.confidence ?? "none",
-    };
-
-    if (grade !== "pass") {
-      try {
-        const lead = await withRetry(() =>
-          upsertLead(db, {
-            normalizedListingId: normResult.id,
-            vehicleCandidateId: vcId,
-            listing,
-            scored,
-            mmrValue: mmrResult?.mmrValue,
-            matchedRuleDbId: buyBoxMatch?.ruleDbId,
-            scoreComponents,
-          }),
-        );
-        if (lead.created) {
-          createdLeads++;
-          log(
-            "lead.created",
-            {
-              lead_id: lead.id,
-              grade,
-              final_score: finalScore,
-              matched_rule: buyBoxMatch?.ruleId,
-              kpi: true,
-            },
-            listingCtx,
-          );
-          if (grade === "excellent") {
-            excellentLeads.push({
-              leadId: lead.id,
-              finalScore,
-              year: listing.year,
-              make: listing.make,
-              model: listing.model,
-              region: listing.region ?? region,
-              listingUrl: listing.url,
-              listingPrice: listing.price,
-            });
-          }
-
-          try {
-            await insertBuyBoxScoreAttribution(db, {
-              leadId: lead.id,
-              ruleId: buyBoxMatch?.ruleId ?? null,
-              ruleVersion: buyBoxMatch?.ruleVersion ?? null,
-              ruleScore: buyBoxScore,
-              segmentScore: env.HYBRID_BUYBOX_ENABLED === "true" ? segmentProfitScore : null,
-              demandScore: env.HYBRID_BUYBOX_ENABLED === "true" ? regionDemandScore : null,
-              hybridScore: effectiveBuyBoxScore,
-              components: scoreComponents,
-            });
-          } catch (err) {
-            logError("scoring", "ingest.attribution_failed", err, listingCtx);
-          }
-        }
-      } catch (err) {
-        logError("lead", "ingest.lead_upsert_failed", err, listingCtx);
-      }
-    }
+    if (lead.created) createdLeads++;
+    if (lead.excellentLead) excellentLeads.push(lead.excellentLead);
 
     rawInserted++;
   }
+
+  const retryPhotoDeadline = Date.now() + RETRY_PHOTO_BUDGET_MS;
+  const onPriced: OnRetryPriced | undefined = mmrFirst
+    ? async ({ normalizedListingId, vehicleCandidateId, listing }, mmrResult) => {
+        const freeSeller = freeSellerByListing.get(normalizedListingId) ?? null;
+        await finishPricedListing(
+          finishInput(normalizedListingId, vehicleCandidateId, listing, freeSeller, mmrResult, retryPhotoDeadline),
+        );
+      }
+    : undefined;
 
   // Item 72 — the second identity attempt runs after the loop, outside the
   // batch deadline. Inline it never fired: ingest already uses its full budget
   // and truncates, so the headroom check rejected every candidate.
   if (retryCandidates.length > 0) {
     execCtx.waitUntil(
-      runCoxNoDataRetryPass({ db, env, execCtx, candidates: retryCandidates, ctx }).catch((err) => {
+      runCoxNoDataRetryPass({
+        db,
+        env,
+        execCtx,
+        candidates: retryCandidates,
+        ctx,
+        ...(onPriced && { onPriced }),
+      }).catch((err) => {
         logError("valuation", "ingest.cox_no_data_retry_pass_failed", err, ctx);
       }),
     );
@@ -1132,6 +1090,7 @@ export async function runIngestItemLoop(
         execCtx,
         candidates: rateLimitRetryCandidates,
         ctx,
+        ...(onPriced && { onPriced }),
       }).catch((err) => {
         logError("valuation", "ingest.mmr_rate_limit_retry_pass_failed", err, ctx);
       }),

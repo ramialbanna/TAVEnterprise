@@ -112,7 +112,7 @@ describe("one-call queue", () => {
     const page = await listOpportunities(db, { engine: "sql", limit: 100, view: "needs_action", region: "dallas_tx" });
     expect(rpc).toHaveBeenCalledTimes(1);
     expect(rpc).toHaveBeenCalledWith("opportunity_queue_rows", {
-      p_flagged: false, p_source: null, p_region: "dallas_tx",
+      p_side: "individual", p_flagged: false, p_source: null, p_region: "dallas_tx",
     });
     expect(from).not.toHaveBeenCalled();
     expect(page.items.find((item) => item.id === "fresh")?.maxbuySummary).toMatchObject({
@@ -124,6 +124,52 @@ describe("one-call queue", () => {
   it("throws the database error instead of showing an empty queue", async () => {
     const db = { rpc: async () => ({ data: null, error: new Error("timeout") }) } as unknown as SupabaseClient;
     await expect(listOpportunities(db, { engine: "sql", limit: 10 })).rejects.toThrow("timeout");
+  });
+});
+
+describe("Individuals and Dealerships", () => {
+  const typed = (id: string, seller_type: string, over: Row = {}) => listing(id, { seller_type, ...over });
+  const ROWS = {
+    rows: [
+      car(listing("before-launch"), valuation("before-launch", 25_000), lead("before-launch")),
+      car(listing("before-launch-known", { seller_url: DEALER_URL }), valuation("before-launch-known", 25_000), lead("before-launch-known")),
+      car(typed("person", "private_party"), valuation("person", 25_000), lead("person")),
+      car(typed("dealer-lead", "dealer"), valuation("dealer-lead", 25_000), lead("dealer-lead")),
+      car(typed("found-later", "unknown", { seller_url: DEALER_URL }), valuation("found-later", 25_000), lead("found-later")),
+      car(typed("dealer-no-mmr", "dealer"), valuation("dealer-no-mmr", null)),
+      car(typed("dealer-over", "dealer"), valuation("dealer-over", 10_000)),
+      car(typed("dealer-near", "dealer"), valuation("dealer-near", 21_000)),
+    ],
+    blocked_seller_keys: [`url:${DEALER_URL}`],
+  };
+  const flagged = { rows: [car(typed("bad-dealer", "dealer"), null, lead("bad-dealer", { status: "bad_lead" })), ...FLAGGED.rows], blocked_seller_keys: [] };
+  const db = { rpc: async (_n: string, args: Row) => ({ data: args.p_flagged ? flagged : ROWS, error: null }) } as unknown as SupabaseClient;
+  const on = async (side: "individual" | "dealer" | undefined, view: string) => {
+    const page = await listOpportunities(db, {
+      engine: "sql", limit: 100, view: view as never, scraperReviewMode: true, ...(side && { side }),
+    });
+    return page.items.map((item) => item.id).sort();
+  };
+
+  it("shows Individuals unless asked for the other side", async () => {
+    expect(await on(undefined, "all")).toEqual(["before-launch", "person"]);
+    expect(await on("individual", "scraper_review")).toEqual([]);
+    expect(await on("individual", "flagged_leads")).toEqual(["bad"]);
+  });
+
+  it("shows dealer leads, and only no-MMR dealer cars under Unprocessed", async () => {
+    expect(await on("dealer", "all")).toEqual(["dealer-lead", "found-later"]);
+    expect(await on("dealer", "scraper_review")).toEqual(["dealer-no-mmr"]);
+    expect(await on("dealer", "flagged_leads")).toEqual(["bad-dealer"]);
+  });
+
+  it("gives each side counts that match its rows", async () => {
+    for (const side of ["individual", "dealer"] as const) {
+      const counts = await listOpportunityCounts(db, { engine: "sql", scraperReviewMode: true, side });
+      for (const view of ["needs_action", "worth_a_look", "scraper_review", "flagged_leads", "all"] as const) {
+        expect([side, view, counts[view]]).toEqual([side, view, (await on(side, view)).length]);
+      }
+    }
   });
 });
 

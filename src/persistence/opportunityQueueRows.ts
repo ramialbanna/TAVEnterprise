@@ -5,7 +5,7 @@ import type { SupabaseClient } from "./supabase";
 
 /**
  * Candidate cars for the Opportunities queue, read in one call
- * (`tav.opportunity_queue_rows`, migration 0087).
+ * (`tav.opportunity_queue_rows`, migration 0088).
  *
  * It returns a single JSON value on purpose: the Data API cuts row results at
  * 1,000, which used to hide older leads and most blocked sellers.
@@ -46,7 +46,11 @@ export interface OpportunityQueueRows {
   blockedSellerLookup: BlockedSellerLookup;
 }
 
+/** The two halves of Opportunities. Each has the same tabs. */
+export type OpportunitySide = "individual" | "dealer";
+
 export interface OpportunityQueueQuery {
+  side?: OpportunitySide | undefined;
   /** Flagged leads only. They are read apart so they never take room from active ones. */
   flagged?: boolean;
   source?: string | undefined;
@@ -93,6 +97,7 @@ export async function fetchOpportunityQueueRows(
   query: OpportunityQueueQuery = {},
 ): Promise<OpportunityQueueRows> {
   const { data, error } = await db.rpc("opportunity_queue_rows", {
+    p_side: query.side ?? "individual",
     p_flagged: query.flagged === true,
     p_source: query.source ?? null,
     p_region: query.region ?? null,

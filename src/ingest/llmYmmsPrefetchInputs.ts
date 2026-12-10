@@ -94,6 +94,8 @@ export function buildLlmYmmsPrefetchInputs(
   blockedSellerLookup?: BlockedSellerLookup | null,
   opts?: {
     skipHeuristicDealers?: boolean;
+    /** MMR-first ingest prices dealer cars too, so they need a name like any other. */
+    keepDealers?: boolean;
     storedSellersByUrl?: ReadonlyMap<string, StoredSeller> | null;
   },
 ): Map<number, LlmYmmsResolutionInput> {
@@ -128,12 +130,14 @@ export function buildLlmYmmsPrefetchInputs(
       return;
     }
     if (
+      !opts?.keepDealers &&
       blockedSellerLookup &&
       isBlockedSeller(blockedSellerLookup, listing.sellerUrl, listing.sellerName)
     ) {
       return;
     }
     if (
+      !opts?.keepDealers &&
       opts?.skipHeuristicDealers &&
       shouldAutoRejectDealer(
         classifyListingSellerHeuristic({
@@ -146,7 +150,7 @@ export function buildLlmYmmsPrefetchInputs(
       return;
     }
     if (listing.vin) return;
-    if (readScraperVehicle(item).dealership) return;
+    if (!opts?.keepDealers && readScraperVehicle(item).dealership) return;
     if (listing.year === undefined || !listing.make || !listing.model) return;
     if (isYearBelowValuationFloor(listing.year)) return;
 

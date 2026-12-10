@@ -23,6 +23,7 @@ import {
   buildIngestMaxbuyEvaluateBody,
   scheduleIngestMaxbuyEvaluate,
 } from "./ingestMaxbuyEvaluate";
+import type { OnRetryPriced } from "./finishPricedListing";
 
 /**
  * Ceiling on retries per ingest slice. `waitUntil` work is not unbounded, and
@@ -63,8 +64,10 @@ export async function runCoxNoDataRetryPass(params: {
   execCtx: ExecutionContext;
   candidates: readonly CoxNoDataRetryCandidate[];
   ctx: LogContext;
+  /** MMR-first regions: finish the car (seller, lead, Max buy) once it has a price. */
+  onPriced?: OnRetryPriced;
 }): Promise<CoxNoDataRetryPassResult> {
-  const { db, env, execCtx, candidates, ctx } = params;
+  const { db, env, execCtx, candidates, ctx, onPriced } = params;
 
   const slice = candidates.slice(0, MAX_RETRIES_PER_SLICE);
   let recovered = 0;
@@ -117,6 +120,11 @@ export async function runCoxNoDataRetryPass(params: {
         },
         listingCtx,
       );
+
+      if (onPriced) {
+        await onPriced(candidate, outcome.result);
+        continue;
+      }
 
       // A recovered listing deserves the same Max buy treatment a first-attempt
       // hit gets (item 59) — otherwise it reaches the queue without a number.

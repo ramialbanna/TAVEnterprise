@@ -55,6 +55,8 @@ LLM_YMMS_MODEL = "claude-haiku-5-5"
 # Item 71 — dealer listing filter. Off until eval says private-party FP is acceptable.
 SELLER_CLASSIFY_ENABLED = "true"
 SELLER_CLASSIFY_MODEL = "claude-haiku-4-5"
+# ADR 0006 - regions on MMR-first ingest, e.g. "dallas_tx" or "all". Empty = old order.
+MMR_FIRST_REGIONS = ""
 # MAXBUY_WORKER_SECRET must be set as a Cloudflare secret:
 #   wrangler secret put MAXBUY_WORKER_SECRET
 # ADMIN_API_SECRET, APP_API_SECRET, INTEL_WORKER_SECRET, APIFY_WEBHOOK_SECRET,
@@ -87,6 +89,8 @@ LLM_YMMS_ENABLED = "true"
 LLM_YMMS_MODEL = "claude-haiku-5-5"
 SELLER_CLASSIFY_ENABLED = "true"
 SELLER_CLASSIFY_MODEL = "claude-haiku-4-5"
+# ADR 0006 - regions on MMR-first ingest, e.g. "dallas_tx" or "all". Empty = old order.
+MMR_FIRST_REGIONS = ""
 [[env.staging.kv_namespaces]]
 binding = "TAV_KV"
 # Staging-only namespace — must not share with production.
@@ -128,6 +132,8 @@ LLM_YMMS_MODEL = "claude-haiku-5-5"
 SELLER_CLASSIFY_ENABLED = "true"
 # Matches Cloudflare production (set in the dashboard 2026-10-10).
 SELLER_CLASSIFY_MODEL = "claude-haiku-5-5"
+# ADR 0006 - regions on MMR-first ingest, e.g. "dallas_tx" or "all". Empty = old order.
+MMR_FIRST_REGIONS = ""
 [[env.production.kv_namespaces]]
 binding = "TAV_KV"
 id = "e61e291003f647a5ad0ffce778ac6631"
