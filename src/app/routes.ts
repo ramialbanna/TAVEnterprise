@@ -37,8 +37,13 @@ import type { HistoricalSalesFilter } from "../persistence/historicalSales";
 import { getLastCronRun } from "../persistence/cronRuns";
 import { listSourceRuns, getSourceRunDetail } from "../persistence/ingestRuns";
 import type { IngestRunListFilter } from "../persistence/ingestRuns";
-import { listOpportunities, listOpportunityCounts, getOpportunityDetail } from "../persistence/opportunities";
-import type { OpportunityListFilter, OpportunityType, OpportunitySort, OpportunityView } from "../persistence/opportunities";
+import {
+  DEFAULT_QUEUE_ENGINE,
+  listOpportunities,
+  listOpportunityCounts,
+  getOpportunityDetail,
+} from "../persistence/opportunities";
+import type { OpportunityListFilter, OpportunityType, OpportunitySort, OpportunityView, QueueEngine } from "../persistence/opportunities";
 import { listActiveUsers } from "../persistence/users";
 import { resolveAppUser } from "../auth/resolveAppUser";
 import { readBuyerEmail, TAV_USER_EMAIL_HEADER } from "../auth/userContext";
@@ -1202,7 +1207,11 @@ async function handleOpportunitiesList(
   const viewParam = url.searchParams.get("view");
   const paginatedResponse = hasOffset || sortParam !== null || viewParam !== null;
 
+  const engine = parseQueueEngine(url);
+  if (engine === null) return json({ ok: false, error: "invalid_filter" }, 400);
+
   const filter: OpportunityListFilter = {
+    engine,
     limit: parseOpportunityLimitParam(url.searchParams.get("limit")),
   };
 
@@ -1268,10 +1277,18 @@ async function handleOpportunitiesList(
     filter.status = status;
   }
 
+  const startedAt = Date.now();
   try {
     const page = await listOpportunities(db, {
       ...filter,
       scraperReviewMode: env.SCRAPER_REVIEW_MODE === "true",
+    });
+    log("app.opportunities.queue_read", {
+      engine,
+      view: filter.view ?? null,
+      total: page.total,
+      duration_ms: Date.now() - startedAt,
+      kpi: true,
     });
     if (paginatedResponse) {
       return json({ ok: true, data: page });
@@ -1283,11 +1300,21 @@ async function handleOpportunitiesList(
   }
 }
 
+/** `?engine=sql|legacy` compares the two queue loaders. Null means the value is not valid. */
+function parseQueueEngine(url: URL): QueueEngine | null {
+  const raw = url.searchParams.get("engine");
+  if (raw === null) return DEFAULT_QUEUE_ENGINE;
+  return raw === "sql" || raw === "legacy" ? raw : null;
+}
+
 /**
  * GET /app/opportunities/counts — tab badges + "new today" without hydrating MaxBuy
  * or returning 500 list rows. Same view rules as GET /app/opportunities.
  */
 async function handleOpportunityCounts(request: Request, env: Env): Promise<Response> {
+  const engine = parseQueueEngine(new URL(request.url));
+  if (engine === null) return json({ ok: false, error: "invalid_filter" }, 400);
+
   let db: ReturnType<typeof getSupabaseClient>;
   try {
     db = getSupabaseClient(env);
@@ -1298,9 +1325,16 @@ async function handleOpportunityCounts(request: Request, env: Env): Promise<Resp
 
   const user = await resolveAppUser(request, env);
   try {
+    const startedAt = Date.now();
     const data = await listOpportunityCounts(db, {
+      engine,
       viewerUserId: user?.id,
       scraperReviewMode: env.SCRAPER_REVIEW_MODE === "true",
+    });
+    log("app.opportunity_counts.queue_read", {
+      engine,
+      duration_ms: Date.now() - startedAt,
+      kpi: true,
     });
     return json({ ok: true, data });
   } catch (err) {

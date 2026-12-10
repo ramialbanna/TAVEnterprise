@@ -10,6 +10,7 @@ import { buildListingDiagnostics } from "./ingestRuns";
 import { resolveOpportunityStyle } from "./opportunityStyle";
 import { computeDealScore } from "../scoring/deal";
 import type { AppUser } from "./users";
+import { fetchOpportunityQueueRows, type ManualSubmissionContext } from "./opportunityQueueRows";
 import {
   isBlockedSellerOpportunity,
   loadBlockedSellerLookup,
@@ -156,7 +157,13 @@ export type OpportunityView =
   | "scraper_review"
   | "flagged_leads";
 
+/** `sql` reads the queue in one call. `legacy` is kept for one release to compare and roll back. */
+export type QueueEngine = "sql" | "legacy";
+
+export const DEFAULT_QUEUE_ENGINE: QueueEngine = "legacy";
+
 export interface OpportunityListFilter {
+  engine?: QueueEngine;
   limit: number;
   offset?: number;
   sort?: OpportunitySort;
@@ -331,14 +338,6 @@ const LEAD_COLUMNS =
 type ListingRow = Record<string, unknown>;
 type ValuationRow = Record<string, unknown>;
 type LeadRow = Record<string, unknown>;
-
-interface ManualSubmissionContext {
-  submittedByUserId: string;
-  submittedByName: string;
-  submittedAt: string;
-  assignedToUserId: string | null;
-  assignedCloserName: string | null;
-}
 
 function asString(v: unknown): string | null {
   return typeof v === "string" ? v : null;
@@ -1254,11 +1253,7 @@ async function loadAssembledQueue(
   db: SupabaseClient,
   filter: OpportunityListFilter,
   opts: { seedForCounts?: boolean } = {},
-): Promise<{
-  rows: OpportunityRow[];
-  workflowByListing: Map<string, WorkflowDisplayContext>;
-  blockedSellerLookup: BlockedSellerLookup | null;
-}> {
+): Promise<AssembledQueue> {
   const seedForCounts = opts.seedForCounts === true;
   const includeRecent =
     seedForCounts || (filter.view !== "mine" && filter.view !== "flagged_leads");
@@ -1319,15 +1314,67 @@ async function loadAssembledQueue(
   return { rows, workflowByListing, blockedSellerLookup };
 }
 
+interface AssembledQueue {
+  rows: OpportunityRow[];
+  workflowByListing: Map<string, WorkflowDisplayContext>;
+  blockedSellerLookup: BlockedSellerLookup | null;
+}
+
+/** Same rows as `loadAssembledQueue`, from one database call instead of about 60. */
+async function loadQueueInOneCall(
+  db: SupabaseClient,
+  filter: Pick<OpportunityListFilter, "source" | "region" | "scraperReviewMode">,
+  flagged: boolean,
+): Promise<AssembledQueue> {
+  const queue = await fetchOpportunityQueueRows(db, {
+    flagged,
+    source: filter.source,
+    region: filter.region,
+  });
+  const rows = assembleRows(
+    queue.listings,
+    queue.valuations,
+    queue.leads,
+    new Map(),
+    queue.manualByListing,
+    queue.workflowByListing,
+    new Map(),
+    { enabled: filter.scraperReviewMode === true },
+  );
+  return {
+    rows,
+    workflowByListing: queue.workflowByListing,
+    blockedSellerLookup: queue.blockedSellerLookup,
+  };
+}
+
+async function countQueueInOneCall(
+  db: SupabaseClient,
+  filter: OpportunityListFilter,
+): Promise<OpportunityViewCounts> {
+  const [active, flagged] = await Promise.all([
+    loadQueueInOneCall(db, filter, false),
+    loadQueueInOneCall(db, filter, true),
+  ]);
+  const counts = countOpportunityViews(
+    active.rows,
+    filter,
+    active.workflowByListing,
+    active.blockedSellerLookup,
+  );
+  return { ...counts, flagged_leads: flagged.rows.filter(matchesFlaggedLeads).length };
+}
+
 export async function listOpportunityCounts(
   db: SupabaseClient,
-  opts: { viewerUserId?: string; scraperReviewMode?: boolean } = {},
+  opts: { viewerUserId?: string; scraperReviewMode?: boolean; engine?: QueueEngine } = {},
 ): Promise<OpportunityViewCounts> {
   const filter: OpportunityListFilter = {
     limit: 0,
     viewerUserId: opts.viewerUserId,
     scraperReviewMode: opts.scraperReviewMode,
   };
+  if (opts.engine === "sql") return countQueueInOneCall(db, filter);
   const { rows, workflowByListing, blockedSellerLookup } = await loadAssembledQueue(db, filter, {
     seedForCounts: true,
   });
@@ -1339,7 +1386,10 @@ export async function listOpportunities(
   filter: OpportunityListFilter,
 ): Promise<OpportunityListPage> {
   const offset = filter.offset ?? 0;
-  const { rows, workflowByListing, blockedSellerLookup } = await loadAssembledQueue(db, filter);
+  const { rows, workflowByListing, blockedSellerLookup } =
+    filter.engine === "sql"
+      ? await loadQueueInOneCall(db, filter, filter.view === "flagged_leads")
+      : await loadAssembledQueue(db, filter);
   const filtered = applyListFilter(rows, filter);
   const viewed = applyViewFilter(filtered, filter, workflowByListing, blockedSellerLookup);
   sortOpportunityRows(viewed, filter.sort ?? "last_seen_desc");
