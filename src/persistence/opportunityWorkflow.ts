@@ -155,6 +155,18 @@ function mapWorkflowRow(row: Record<string, unknown>): OpportunityWorkflowRow {
   };
 }
 
+/** Row from `tav.opportunity_queue_rows`: a workflow row with its display names joined in. */
+export function toWorkflowDisplayContext(row: Record<string, unknown>): WorkflowDisplayContext {
+  const workflow = mapWorkflowRow(row);
+  return {
+    ...workflow,
+    assignedCloserName: (row.assigned_to_name as string | null) ?? workflow.assignedToUserId,
+    claimedByName: (row.claimed_by_name as string | null) ?? workflow.claimedByUserId,
+    lastEvaluatedByName:
+      (row.last_evaluated_by_name as string | null) ?? workflow.lastEvaluatedByUserId,
+  };
+}
+
 export function isActiveClaim(workflow: Pick<OpportunityWorkflowRow, "claimedByUserId" | "claimExpiresAt">): boolean {
   if (!workflow.claimedByUserId || !workflow.claimExpiresAt) return false;
   return new Date(workflow.claimExpiresAt).getTime() > Date.now();

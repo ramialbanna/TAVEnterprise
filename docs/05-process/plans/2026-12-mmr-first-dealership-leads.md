@@ -1,8 +1,8 @@
 # Plan: MMR first, and keep dealership leads
 
 **Date:** 2026-12-10
-**Status:** Proposed. Nothing is built. Needs approval before any code, because it touches
-`src/persistence/` and `supabase/migrations/` and changes how ingest decides what to keep.
+**Status:** Phase 1 is live (PR #85, 2026-12-10). Phase 2 is built (PR #86). Phases 3 and 4 are not
+started and need approval, because they change how ingest decides what to keep.
 **Builds on:** the queue speed plan (PR #79), which becomes phase 2 here.
 
 ## In one paragraph
@@ -211,6 +211,24 @@ Build PR #79, with two changes:
 - Its migration becomes `0087`, because 0086 is taken.
 
 **Done when:** PR #79's own targets are met: under 800 ms, and the same rows as today.
+
+**Built 2026-12-10 (PR #86).** Changes from the plan above:
+
+- The seller type and the per-side 500 moved to phase 3. The column does not exist until 0088.
+- No 10-second cache. Cloudflare's Cache API has no effect on workers.dev, where this Worker runs.
+
+Old and new were compared on live data, every tab. The Worker takes about 0.6 to 0.7 s instead of
+2.6 to 4.3 s. In the browser, a page takes about 1.0 to 1.3 s, because sign-in and the web proxy
+add to it. The rows are not all the same as before, because the old queue had a fault: the Data API
+cuts every result at 1,000 rows. What changed:
+
+- Worth a look went from 797 to 1,554 cars. It now covers 7 days instead of about 3.5.
+- 30 cars from sellers who were already blocked no longer show.
+- 11 leads that showed no MMR in All now show it.
+- The Unprocessed count now matches its list (it said 17 or 18, with about 460 cars listed).
+
+Rollback: set `DEFAULT_QUEUE_ENGINE` back to `legacy` and deploy. Remove the old loader after one
+release.
 
 ### Phase 3: the new ingest order
 

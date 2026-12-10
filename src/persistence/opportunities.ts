@@ -10,6 +10,7 @@ import { buildListingDiagnostics } from "./ingestRuns";
 import { resolveOpportunityStyle } from "./opportunityStyle";
 import { computeDealScore } from "../scoring/deal";
 import type { AppUser } from "./users";
+import { fetchOpportunityQueueRows, type ManualSubmissionContext } from "./opportunityQueueRows";
 import {
   isBlockedSellerOpportunity,
   loadBlockedSellerLookup,
@@ -156,7 +157,13 @@ export type OpportunityView =
   | "scraper_review"
   | "flagged_leads";
 
+/** `sql` reads the queue in one call. `legacy` is kept for one release to compare and roll back. */
+export type QueueEngine = "sql" | "legacy";
+
+export const DEFAULT_QUEUE_ENGINE: QueueEngine = "sql";
+
 export interface OpportunityListFilter {
+  engine?: QueueEngine;
   limit: number;
   offset?: number;
   sort?: OpportunitySort;
@@ -331,14 +338,6 @@ const LEAD_COLUMNS =
 type ListingRow = Record<string, unknown>;
 type ValuationRow = Record<string, unknown>;
 type LeadRow = Record<string, unknown>;
-
-interface ManualSubmissionContext {
-  submittedByUserId: string;
-  submittedByName: string;
-  submittedAt: string;
-  assignedToUserId: string | null;
-  assignedCloserName: string | null;
-}
 
 function asString(v: unknown): string | null {
   return typeof v === "string" ? v : null;
@@ -728,31 +727,34 @@ export function matchesFlaggedLeads(row: Pick<OpportunityRow, "status">): boolea
   return row.status === "bad_lead";
 }
 
+function compareOpportunityRows(a: OpportunityRow, b: OpportunityRow, sort: OpportunitySort): number {
+  switch (sort) {
+    case "spread_desc": {
+      const diff = (b.spread ?? Number.NEGATIVE_INFINITY) - (a.spread ?? Number.NEGATIVE_INFINITY);
+      return diff !== 0 ? diff : (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
+    }
+    case "score_desc": {
+      const diff =
+        (b.finalScore ?? Number.NEGATIVE_INFINITY) - (a.finalScore ?? Number.NEGATIVE_INFINITY);
+      return diff !== 0 ? diff : (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
+    }
+    case "last_seen_desc":
+      return (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
+    case "received_desc":
+      return (b.receivedAt ?? "").localeCompare(a.receivedAt ?? "");
+    case "posted_desc":
+      return (b.postedAt ?? "").localeCompare(a.postedAt ?? "");
+    default:
+      return (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
+  }
+}
+
+/** Ties break on id. Pages load separately, so a loose order could repeat or skip cars. */
 export function sortOpportunityRows(
   rows: OpportunityRow[],
   sort: OpportunitySort = "last_seen_desc",
 ): void {
-  rows.sort((a, b) => {
-    switch (sort) {
-      case "spread_desc": {
-        const diff = (b.spread ?? Number.NEGATIVE_INFINITY) - (a.spread ?? Number.NEGATIVE_INFINITY);
-        return diff !== 0 ? diff : (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
-      }
-      case "score_desc": {
-        const diff =
-          (b.finalScore ?? Number.NEGATIVE_INFINITY) - (a.finalScore ?? Number.NEGATIVE_INFINITY);
-        return diff !== 0 ? diff : (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
-      }
-      case "last_seen_desc":
-        return (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
-      case "received_desc":
-        return (b.receivedAt ?? "").localeCompare(a.receivedAt ?? "");
-      case "posted_desc":
-        return (b.postedAt ?? "").localeCompare(a.postedAt ?? "");
-      default:
-        return (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
-    }
-  });
+  rows.sort((a, b) => compareOpportunityRows(a, b, sort) || a.id.localeCompare(b.id));
 }
 
 function applyViewFilter(
@@ -1157,8 +1159,7 @@ async function fetchMaxbuySummaries(
   db: SupabaseClient,
   listingIds: string[],
 ): Promise<Map<string, MaxbuySummary>> {
-  const out = new Map<string, MaxbuySummary>();
-  if (listingIds.length === 0) return out;
+  if (listingIds.length === 0) return new Map();
 
   const rows = (
     await Promise.all(
@@ -1173,7 +1174,12 @@ async function fetchMaxbuySummaries(
       }),
     )
   ).flat();
+  return toMaxbuySummaries(rows);
+}
 
+/** Rows must be newest first per listing. Only the first one is kept. */
+function toMaxbuySummaries(rows: Array<Record<string, unknown>>): Map<string, MaxbuySummary> {
+  const out = new Map<string, MaxbuySummary>();
   for (const row of rows) {
     const listingId = row.normalized_listing_id as string;
     if (!out.has(listingId)) {
@@ -1254,11 +1260,7 @@ async function loadAssembledQueue(
   db: SupabaseClient,
   filter: OpportunityListFilter,
   opts: { seedForCounts?: boolean } = {},
-): Promise<{
-  rows: OpportunityRow[];
-  workflowByListing: Map<string, WorkflowDisplayContext>;
-  blockedSellerLookup: BlockedSellerLookup | null;
-}> {
+): Promise<AssembledQueue> {
   const seedForCounts = opts.seedForCounts === true;
   const includeRecent =
     seedForCounts || (filter.view !== "mine" && filter.view !== "flagged_leads");
@@ -1319,15 +1321,67 @@ async function loadAssembledQueue(
   return { rows, workflowByListing, blockedSellerLookup };
 }
 
+interface AssembledQueue {
+  rows: OpportunityRow[];
+  workflowByListing: Map<string, WorkflowDisplayContext>;
+  blockedSellerLookup: BlockedSellerLookup | null;
+}
+
+/** Same rows as `loadAssembledQueue`, from one database call instead of about 60. */
+async function loadQueueInOneCall(
+  db: SupabaseClient,
+  filter: Pick<OpportunityListFilter, "source" | "region" | "scraperReviewMode">,
+  flagged: boolean,
+): Promise<AssembledQueue> {
+  const queue = await fetchOpportunityQueueRows(db, {
+    flagged,
+    source: filter.source,
+    region: filter.region,
+  });
+  const rows = assembleRows(
+    queue.listings,
+    queue.valuations,
+    queue.leads,
+    new Map(),
+    queue.manualByListing,
+    queue.workflowByListing,
+    toMaxbuySummaries(queue.maxbuyRows),
+    { enabled: filter.scraperReviewMode === true },
+  );
+  return {
+    rows,
+    workflowByListing: queue.workflowByListing,
+    blockedSellerLookup: queue.blockedSellerLookup,
+  };
+}
+
+async function countQueueInOneCall(
+  db: SupabaseClient,
+  filter: OpportunityListFilter,
+): Promise<OpportunityViewCounts> {
+  const [active, flagged] = await Promise.all([
+    loadQueueInOneCall(db, filter, false),
+    loadQueueInOneCall(db, filter, true),
+  ]);
+  const counts = countOpportunityViews(
+    active.rows,
+    filter,
+    active.workflowByListing,
+    active.blockedSellerLookup,
+  );
+  return { ...counts, flagged_leads: flagged.rows.filter(matchesFlaggedLeads).length };
+}
+
 export async function listOpportunityCounts(
   db: SupabaseClient,
-  opts: { viewerUserId?: string; scraperReviewMode?: boolean } = {},
+  opts: { viewerUserId?: string; scraperReviewMode?: boolean; engine?: QueueEngine } = {},
 ): Promise<OpportunityViewCounts> {
   const filter: OpportunityListFilter = {
     limit: 0,
     viewerUserId: opts.viewerUserId,
     scraperReviewMode: opts.scraperReviewMode,
   };
+  if (opts.engine === "sql") return countQueueInOneCall(db, filter);
   const { rows, workflowByListing, blockedSellerLookup } = await loadAssembledQueue(db, filter, {
     seedForCounts: true,
   });
@@ -1339,12 +1393,15 @@ export async function listOpportunities(
   filter: OpportunityListFilter,
 ): Promise<OpportunityListPage> {
   const offset = filter.offset ?? 0;
-  const { rows, workflowByListing, blockedSellerLookup } = await loadAssembledQueue(db, filter);
+  const { rows, workflowByListing, blockedSellerLookup } =
+    filter.engine === "sql"
+      ? await loadQueueInOneCall(db, filter, filter.view === "flagged_leads")
+      : await loadAssembledQueue(db, filter);
   const filtered = applyListFilter(rows, filter);
   const viewed = applyViewFilter(filtered, filter, workflowByListing, blockedSellerLookup);
   sortOpportunityRows(viewed, filter.sort ?? "last_seen_desc");
   const page = paginateOpportunityRows(viewed, offset, filter.limit);
-  page.items = await attachMaxbuySummaries(db, page.items);
+  if (filter.engine !== "sql") page.items = await attachMaxbuySummaries(db, page.items);
   return page;
 }
 

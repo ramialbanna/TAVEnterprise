@@ -441,6 +441,17 @@ describe("opportunity list views and pagination", () => {
     expect(rows.map((r) => r.id)).toEqual(["b", "a"]);
   });
 
+  it("sortOpportunityRows keeps one order for cars received together", () => {
+    const at = "2026-12-10T22:00:06.158+00:00";
+    const [a, b, c] = ["a", "b", "c"].map((id) => sampleRow({ id, receivedAt: at }));
+    const first = [c!, a!, b!];
+    const second = [b!, c!, a!];
+    sortOpportunityRows(first, "received_desc");
+    sortOpportunityRows(second, "received_desc");
+    expect(first.map((r) => r.id)).toEqual(["a", "b", "c"]);
+    expect(second.map((r) => r.id)).toEqual(["a", "b", "c"]);
+  });
+
   it("sortOpportunityRows orders by posted desc", () => {
     const rows = [
       sampleRow({ id: "a", postedAt: "2026-05-20T10:00:00.000Z" }),
