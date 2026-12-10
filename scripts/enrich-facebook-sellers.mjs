@@ -594,8 +594,21 @@ async function persistListingSeller(db, row, sellerUrl, sellerName) {
   }
 }
 
+/**
+ * Hide a dealer's car that came in before MMR-first ingest. A car with a
+ * seller_type is kept: the page sees its seller on the list and moves it to
+ * Dealerships (ADR 0006), so marking it a bad lead would lose the lead.
+ */
 async function suppressBlockedOpportunity(db, normalizedListingId) {
   if (!normalizedListingId) return false;
+  const { data: listing, error: listingErr } = await db
+    .from("normalized_listings")
+    .select("seller_type")
+    .eq("id", normalizedListingId)
+    .maybeSingle();
+  if (listingErr) throw listingErr;
+  if (listing?.seller_type) return false;
+
   const now = new Date().toISOString();
   const { data: existing, error: existingErr } = await db
     .from("opportunity_workflow")

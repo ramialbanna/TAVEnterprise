@@ -6,7 +6,7 @@ import {
   isWithinScraperReviewWindow,
   isScraperReviewNoMmrEligible,
   isScraperReviewOnly,
-  isHiddenBlockedSellerOpportunity,
+  opportunitySide,
   matchesNeedsAction,
   matchesMine,
   matchesFlaggedLeads,
@@ -529,87 +529,44 @@ describe("countOpportunityViews", () => {
   });
 });
 
-describe("isHiddenBlockedSellerOpportunity (item 76 fail-open)", () => {
-  const lookup = {
-    keys: new Set(["name:claudia gonzalez", "url:https://www.facebook.com/marketplace/profile/61560214693807"]),
-  };
+describe("opportunitySide", () => {
+  const PROFILE = "https://www.facebook.com/marketplace/profile/61560214693807";
+  const lookup = { keys: new Set(["name:claudia gonzalez", `url:${PROFILE}`]) };
+  const side = (over: Parameters<typeof sampleRow>[0]) =>
+    opportunitySide(sampleRow({ source: "facebook", listingSellerUrl: PROFILE, submittedBy: null, assignedTo: null, claimedBy: null, ...over }), lookup);
 
-  it("shows a Facebook card with no seller URL — Seller unchecked, not hidden", () => {
-    expect(
-      isHiddenBlockedSellerOpportunity(
-        sampleRow({
-          source: "facebook",
-          listingSellerName: null,
-          listingSellerUrl: null,
-        }),
-        lookup,
-        "needs_action",
-      ),
-    ).toBe(false);
+  it("before launch: hides a known dealer, shows everyone else as an individual", () => {
+    expect(side({})).toBeNull();
+    expect(side({ listingSellerUrl: null })).toBe("individual");
+    expect(side({ listingSellerUrl: null, listingSellerName: "Claudia Gonzalez" })).toBe("individual");
+    expect(side({ listingSellerUrl: "https://www.facebook.com/marketplace/profile/100008618685090" })).toBe("individual");
+    expect(side({ source: "craigslist" })).toBe("individual");
   });
 
-  it("shows a Facebook card that only has a display name", () => {
-    expect(
-      isHiddenBlockedSellerOpportunity(
-        sampleRow({
-          source: "facebook",
-          listingSellerName: "Private Party",
-          listingSellerUrl: null,
-        }),
-        lookup,
-        "needs_action",
-      ),
-    ).toBe(false);
+  it("after launch: shows a known dealer under Dealerships instead of hiding it", () => {
+    expect(side({ sellerType: "unknown" })).toBe("dealer");
+    expect(side({ sellerType: "private_party", sellerTypeSource: "photo" })).toBe("dealer");
   });
 
-  it("hides a Facebook card whose seller URL is already blocked", () => {
-    expect(
-      isHiddenBlockedSellerOpportunity(
-        sampleRow({
-          source: "facebook",
-          listingSellerName: "Claudia Gonzalez",
-          listingSellerUrl: "https://www.facebook.com/marketplace/profile/61560214693807",
-        }),
-        lookup,
-        "needs_action",
-      ),
-    ).toBe(true);
+  it("only `dealer` goes to Dealerships", () => {
+    const other = { listingSellerUrl: null };
+    expect(side({ ...other, sellerType: "dealer" })).toBe("dealer");
+    for (const sellerType of ["private_party", "curbstoner_suspected", "unknown"]) {
+      expect(side({ ...other, sellerType })).toBe("individual");
+    }
   });
 
-  it("shows a Facebook card whose profile URL is not in the blacklist", () => {
-    expect(
-      isHiddenBlockedSellerOpportunity(
-        sampleRow({
-          source: "facebook",
-          listingSellerName: "Dakota Herrel",
-          listingSellerUrl: "https://www.facebook.com/marketplace/profile/100008618685090",
-        }),
-        lookup,
-        "needs_action",
-      ),
-    ).toBe(false);
+  it("a person's choice beats the known-dealer list", () => {
+    expect(side({ sellerType: "private_party", sellerTypeSource: "buyer" })).toBe("individual");
+    expect(side({ sellerType: "dealer", sellerTypeSource: "buyer", listingSellerUrl: null })).toBe("dealer");
   });
 
-  it("does not hide flagged_leads (dismissed dealers stay auditable)", () => {
-    expect(
-      isHiddenBlockedSellerOpportunity(
-        sampleRow({
-          source: "facebook",
-          listingSellerName: "Claudia Gonzalez",
-        }),
-        lookup,
-        "flagged_leads",
-      ),
-    ).toBe(false);
+  it("keeps a car where it is when someone has it and the seller is recognised later", () => {
+    expect(side({ sellerType: "unknown", assignedTo: "user-1" })).toBe("individual");
+    expect(side({ sellerType: "unknown", claimedBy: "Sam" })).toBe("individual");
   });
 
-  it("does not hide Craigslist rows against the Facebook blacklist", () => {
-    expect(
-      isHiddenBlockedSellerOpportunity(
-        sampleRow({ source: "craigslist", listingSellerName: "Claudia Gonzalez" }),
-        lookup,
-        "needs_action",
-      ),
-    ).toBe(false);
+  it("never moves a car a buyer typed in", () => {
+    expect(side({ sellerType: "dealer", submittedBy: "Lee" })).toBe("individual");
   });
 });

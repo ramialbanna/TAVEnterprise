@@ -197,4 +197,11 @@ export interface Env {
    * a listing photo. Set in wrangler.toml [vars].
    */
   SELLER_CLASSIFY_MODEL: string;
+
+  /**
+   * ADR 0006 — regions that use MMR-first ingest: price every car, then check the
+   * seller, and keep dealer cars. Region keys separated by commas, or `all`.
+   * Empty means the old order. Non-secret, set in wrangler.toml [vars].
+   */
+  MMR_FIRST_REGIONS?: string;
 }

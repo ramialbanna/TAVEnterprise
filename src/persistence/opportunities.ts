@@ -10,7 +10,11 @@ import { buildListingDiagnostics } from "./ingestRuns";
 import { resolveOpportunityStyle } from "./opportunityStyle";
 import { computeDealScore } from "../scoring/deal";
 import type { AppUser } from "./users";
-import { fetchOpportunityQueueRows, type ManualSubmissionContext } from "./opportunityQueueRows";
+import {
+  fetchOpportunityQueueRows,
+  type ManualSubmissionContext,
+  type OpportunitySide,
+} from "./opportunityQueueRows";
 import {
   isBlockedSellerOpportunity,
   loadBlockedSellerLookup,
@@ -95,6 +99,11 @@ export interface OpportunityRow {
   /** Item 74 — used to hold Facebook cards until seller URL is known, then hide blocked keys. */
   listingSellerName?: string | null;
   listingSellerUrl?: string | null;
+  /** Who is selling it (ADR 0006). Null means it arrived before MMR-first ingest. */
+  sellerType?: string | null;
+  /** `buyer` means a person decided. */
+  sellerTypeSource?: string | null;
+  dealershipName?: string | null;
   estimateFlags: OpportunityEstimateFlags;
   maxbuySummary: MaxbuySummary | null;
   bodyType: string | null;
@@ -164,6 +173,8 @@ export const DEFAULT_QUEUE_ENGINE: QueueEngine = "sql";
 
 export interface OpportunityListFilter {
   engine?: QueueEngine;
+  /** Individuals when not given. */
+  side?: OpportunitySide;
   limit: number;
   offset?: number;
   sort?: OpportunitySort;
@@ -242,11 +253,11 @@ export interface ScraperReviewMapOptions {
 }
 
 const LISTING_COLUMNS =
-  "id, source, source_run_id, region, title, year, make, model, trim, vin, price, mileage, listing_url, entry_method, first_seen_at, last_seen_at, posted_at, scrape_count, price_changed, mileage_changed, freshness_status, body_type, engine, transmission, exterior_color, contact_first_name, contact_last_name, contact_home_phone, contact_email, contact_address, contact_postal_code, salesperson, appraiser, title_owner, title_state_region, lien_holder, lien_account_number, lien_payoff, tag_or_plate, tag_state_region, tag_expiration, certified, extended_warranty, images, description, seller_name, seller_url, city, state, tav_scraper_seen_at";
+  "id, source, source_run_id, region, title, year, make, model, trim, vin, price, mileage, listing_url, entry_method, first_seen_at, last_seen_at, posted_at, scrape_count, price_changed, mileage_changed, freshness_status, body_type, engine, transmission, exterior_color, contact_first_name, contact_last_name, contact_home_phone, contact_email, contact_address, contact_postal_code, salesperson, appraiser, title_owner, title_state_region, lien_holder, lien_account_number, lien_payoff, tag_or_plate, tag_state_region, tag_expiration, certified, extended_warranty, images, description, seller_type, seller_type_source, dealership_name, seller_name, seller_url, city, state, tav_scraper_seen_at";
 
 /** Queue list/count — skip listing images + description (detail-only, huge over 1,500 rows). */
 const QUEUE_LISTING_COLUMNS =
-  "id, source, source_run_id, region, title, year, make, model, trim, vin, price, mileage, listing_url, entry_method, first_seen_at, last_seen_at, posted_at, scrape_count, price_changed, mileage_changed, freshness_status, body_type, engine, transmission, exterior_color, contact_first_name, contact_last_name, contact_home_phone, contact_email, contact_address, contact_postal_code, salesperson, appraiser, title_owner, title_state_region, lien_holder, lien_account_number, lien_payoff, tag_or_plate, tag_state_region, tag_expiration, certified, extended_warranty, seller_name, seller_url, city, state, tav_scraper_seen_at";
+  "id, source, source_run_id, region, title, year, make, model, trim, vin, price, mileage, listing_url, entry_method, first_seen_at, last_seen_at, posted_at, scrape_count, price_changed, mileage_changed, freshness_status, body_type, engine, transmission, exterior_color, contact_first_name, contact_last_name, contact_home_phone, contact_email, contact_address, contact_postal_code, salesperson, appraiser, title_owner, title_state_region, lien_holder, lien_account_number, lien_payoff, tag_or_plate, tag_state_region, tag_expiration, certified, extended_warranty, seller_type, seller_type_source, dealership_name, seller_name, seller_url, city, state, tav_scraper_seen_at";
 
 /** Freshness values that must not appear in the buyer queue (OQ-002). */
 const SUPPRESSED_FRESHNESS = new Set(["stale_confirmed", "removed"]);
@@ -575,6 +586,9 @@ function mapToOpportunityRow(
     entryMethod: asString(listing.entry_method),
     listingSellerName: asString(listing.seller_name),
     listingSellerUrl: asString(listing.seller_url),
+    sellerType: asString(listing.seller_type),
+    sellerTypeSource: asString(listing.seller_type_source),
+    dealershipName: asString(listing.dealership_name),
     estimateFlags,
     maxbuySummary: maxbuySummary ?? null,
     bodyType: asString(listing.body_type),
@@ -643,21 +657,47 @@ function applyListFilter(rows: OpportunityRow[], filter: OpportunityListFilter):
   return out;
 }
 
-/** Default queue views hide Facebook whose profile URL is in `blocked_sellers`. */
-export function isHiddenBlockedSellerOpportunity(
-  row: Pick<OpportunityRow, "source"> & {
-    listingSellerUrl?: string | null;
-    listingSellerName?: string | null;
-  },
+/**
+ * Which half of Opportunities a car is on (ADR 0006). Null means neither: a car
+ * from before launch whose seller is on the known-dealer list stays hidden.
+ */
+export function opportunitySide(
+  row: Pick<
+    OpportunityRow,
+    | "source"
+    | "sellerType"
+    | "sellerTypeSource"
+    | "submittedBy"
+    | "assignedTo"
+    | "claimedBy"
+    | "listingSellerUrl"
+    | "listingSellerName"
+  >,
   lookup: BlockedSellerLookup | null | undefined,
-  view?: OpportunityListFilter["view"],
-): boolean {
-  if (view === "flagged_leads") return false;
-  return isBlockedSellerOpportunity(lookup, {
+): OpportunitySide | null {
+  const sellerType = row.sellerType ?? null;
+  // A person's choice wins.
+  if (row.sellerTypeSource === "buyer") {
+    return sellerType === "dealer" ? "dealer" : "individual";
+  }
+  // Someone typed this car in, so it must not vanish from their list.
+  if (sellerType !== null && row.submittedBy !== null) return "individual";
+  if (sellerType === "dealer") return "dealer";
+
+  const knownDealer = isBlockedSellerOpportunity(lookup, {
     source: row.source,
-    sellerUrl: row.listingSellerUrl,
-    sellerName: row.listingSellerName,
+    sellerUrl: row.listingSellerUrl ?? null,
+    sellerName: row.listingSellerName ?? null,
   });
+  if (!knownDealer) return "individual";
+  if (sellerType === null) return null;
+  // The seller was recognised after the lead was made. A car in someone's hands stays put.
+  return row.assignedTo || row.claimedBy ? "individual" : "dealer";
+}
+
+/** Thousands a day, and no one can act on them, so they are kept but not shown. */
+function isDealerAtOrOverMmr(row: Pick<OpportunityRow, "leadId" | "submittedBy" | "mmrValue">): boolean {
+  return row.leadId === null && row.submittedBy === null && row.mmrValue !== null;
 }
 
 function needsActionReceivedAt(
@@ -765,17 +805,23 @@ function applyViewFilter(
   now: Date = new Date(),
 ): OpportunityRow[] {
   const view = filter.view ?? "all";
+  const side = filter.side ?? "individual";
 
   if (view === "flagged_leads") {
-    return rows.filter((row) => matchesFlaggedLeads(row));
+    return rows.filter(
+      (row) =>
+        matchesFlaggedLeads(row) &&
+        (opportunitySide(row, blockedSellerLookup) ?? "individual") === side,
+    );
   }
 
-  // Default queue views exclude dismissed / terminal statuses (items 45/47)
-  // and Facebook whose seller URL is already in `blocked_sellers` (§76).
+  // Default queue views exclude dismissed / terminal statuses (items 45/47), and
+  // pre-launch Facebook whose seller is in `blocked_sellers` (§76): those have no side.
   const active = rows.filter(
     (row) =>
       !isSuppressedFromActiveQueue(row.status) &&
-      !isHiddenBlockedSellerOpportunity(row, blockedSellerLookup, view),
+      opportunitySide(row, blockedSellerLookup) === side &&
+      !(side === "dealer" && isDealerAtOrOverMmr(row)),
   );
 
   if (view === "scraper_review") {
@@ -834,7 +880,7 @@ const QUEUE_COUNT_VIEWS: OpportunityView[] = [
 /** Apply each queue view to already-assembled rows — used by GET /app/opportunities/counts. */
 export function countOpportunityViews(
   rows: OpportunityRow[],
-  filter: Pick<OpportunityListFilter, "viewerUserId" | "scraperReviewMode">,
+  filter: Pick<OpportunityListFilter, "viewerUserId" | "scraperReviewMode" | "side">,
   workflowByListing: Map<string, WorkflowDisplayContext>,
   blockedSellerLookup: BlockedSellerLookup | null | undefined,
   now: Date = new Date(),
@@ -852,6 +898,7 @@ export function countOpportunityViews(
     limit: 0,
     viewerUserId: filter.viewerUserId,
     scraperReviewMode: filter.scraperReviewMode,
+    ...(filter.side && { side: filter.side }),
   };
   for (const view of QUEUE_COUNT_VIEWS) {
     const viewed = applyViewFilter(
@@ -1330,11 +1377,12 @@ interface AssembledQueue {
 /** Same rows as `loadAssembledQueue`, from one database call instead of about 60. */
 async function loadQueueInOneCall(
   db: SupabaseClient,
-  filter: Pick<OpportunityListFilter, "source" | "region" | "scraperReviewMode">,
+  filter: Pick<OpportunityListFilter, "source" | "region" | "scraperReviewMode" | "side">,
   flagged: boolean,
 ): Promise<AssembledQueue> {
   const queue = await fetchOpportunityQueueRows(db, {
     flagged,
+    side: filter.side,
     source: filter.source,
     region: filter.region,
   });
@@ -1369,17 +1417,29 @@ async function countQueueInOneCall(
     active.workflowByListing,
     active.blockedSellerLookup,
   );
-  return { ...counts, flagged_leads: flagged.rows.filter(matchesFlaggedLeads).length };
+  const flaggedRows = applyViewFilter(
+    flagged.rows,
+    { ...filter, view: "flagged_leads" },
+    flagged.workflowByListing,
+    flagged.blockedSellerLookup,
+  );
+  return { ...counts, flagged_leads: flaggedRows.length };
 }
 
 export async function listOpportunityCounts(
   db: SupabaseClient,
-  opts: { viewerUserId?: string; scraperReviewMode?: boolean; engine?: QueueEngine } = {},
+  opts: {
+    viewerUserId?: string;
+    scraperReviewMode?: boolean;
+    engine?: QueueEngine;
+    side?: OpportunitySide;
+  } = {},
 ): Promise<OpportunityViewCounts> {
   const filter: OpportunityListFilter = {
     limit: 0,
     viewerUserId: opts.viewerUserId,
     scraperReviewMode: opts.scraperReviewMode,
+    ...(opts.side && { side: opts.side }),
   };
   if (opts.engine === "sql") return countQueueInOneCall(db, filter);
   const { rows, workflowByListing, blockedSellerLookup } = await loadAssembledQueue(db, filter, {

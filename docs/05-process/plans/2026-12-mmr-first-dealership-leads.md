@@ -1,8 +1,8 @@
 # Plan: MMR first, and keep dealership leads
 
 **Date:** 2026-12-10
-**Status:** Phase 1 is live (PR #85, 2026-12-10). Phase 2 is built (PR #86). Phases 3 and 4 are not
-started and need approval, because they change how ingest decides what to keep.
+**Status:** Phases 1 and 2 are live (PRs #85 and #86, 2026-12-10). Phase 3 is built and switched off:
+no region uses it yet. Phase 4 is not started.
 **Builds on:** the queue speed plan (PR #79), which becomes phase 2 here.
 
 ## In one paragraph
@@ -133,8 +133,9 @@ ingest, the new dealer leads would be saved and never shown.
   the Dealerships side.
 - Listings without one (from before launch) stay hidden, exactly as today. Otherwise thousands of
   old dealer cars would appear under Individuals.
-- The seller job on Fly often finds the profile a few minutes after the lead is made. Because the
-  page also checks the list, the car moves to Dealerships without a change to that job.
+- The seller job on Fly often finds the profile a few minutes after the lead is made. The page also
+  checks the list, so the car moves to Dealerships. That job does need one change: it used to mark
+  a known dealer's car as a bad lead, which would hide it. It now leaves cars with a seller type alone.
 - Dismissing a lead as "Dealer" becomes **Move to Dealerships**. It still remembers the seller.
 - The admin page is renamed to Known dealers. "Unblock" becomes "Not a dealer".
 - Backlog item 82 (block a seller after a second financing offer) becomes one more dealer signal
@@ -239,6 +240,23 @@ release.
    until phase 4.
 4. Turn on `dallas_tx` for two days. Check the numbers below.
 5. Raise the Manheim limit, then turn on `all`.
+
+**Built 2026-12-10, every region off.** What differs from the plan above:
+
+- The Fly seller job needed a change (see "The blocked seller list"). Deploy it before step 4.
+- The known-dealer list is checked per batch, by the sellers in it, instead of loading the whole
+  list. The Data API cuts a full read at 1,000 rows, and there are about 5,900 sellers.
+- The queue function has a new version that takes the side. The 0087 version stays for one release,
+  so the Worker that is live during the change keeps working.
+- Alerts and home page totals already leave dealers out, because dealer leads are saved as soon as a
+  region is on.
+- The daily count per seller type is a query in the runbook, not a log line.
+- A car typed in by a buyer stays under Individuals, whoever sells it.
+
+**Open question:** dealers that only the photo check can spot stay "unknown" when the car is at or
+over MMR, so they show under Individuals, Unprocessed. On December 8 that check alone caught 3,041 of
+4,918 dealer cars (62%). Hiding unchecked cars at or over MMR from Unprocessed would fix it, but most
+individual cars at or over MMR would leave that tab too.
 
 **Done when:** in the enabled regions no car is dropped for being a dealer, and every car under MMR
 is a lead with a seller type.

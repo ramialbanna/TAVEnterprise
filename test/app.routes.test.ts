@@ -32,7 +32,7 @@ const { dbState } = vi.hoisted(() => ({
   dbState: {
     throwOnInit: false,
     // table name → { data?, count?, error? }
-    tables: {} as Record<string, { data?: unknown[]; count?: number; error?: unknown }>,
+    tables: {} as Record<string, { data?: unknown[]; count?: number; dealerCount?: number; error?: unknown }>,
   },
 }));
 
@@ -44,9 +44,13 @@ vi.mock("../src/persistence/supabase", () => ({
         select: (_cols?: string, _opts?: { count?: string; head?: boolean }) => {
           const t = dbState.tables[table] ?? { data: [], count: 0 };
           if (t.error !== undefined) {
-            return Promise.resolve({ data: null, count: null, error: t.error });
+            const failed = { data: null, count: null, error: t.error };
+            return Object.assign(Promise.resolve(failed), { eq: async () => failed });
           }
-          return Promise.resolve({ data: t.data ?? [], count: t.count ?? 0, error: null });
+          return Object.assign(Promise.resolve({ data: t.data ?? [], count: t.count ?? 0, error: null }), {
+            // Only the home totals filter here, to count dealer cars.
+            eq: async () => ({ data: null, count: t.dealerCount ?? 0, error: null }),
+          });
         },
       }),
     };
@@ -372,8 +376,9 @@ describe("GET /app/kpis", () => {
     dbState.tables.v_outcome_summary = {
       data: [{ region: "dallas", total_outcomes: 12, avg_gross_profit: 1500 }],
     };
-    dbState.tables.leads = { count: 47 };
-    dbState.tables.normalized_listings = { count: 880 };
+    // Dealer cars are left out of both totals.
+    dbState.tables.leads = { count: 57, dealerCount: 10 };
+    dbState.tables.normalized_listings = { count: 1000, dealerCount: 120 };
 
     const res = await worker.fetch(authedReq("/app/kpis"), makeEnv(), ctx);
     expect(res.status).toBe(200);
@@ -1606,6 +1611,24 @@ describe("GET /app/opportunities", () => {
     vi.mocked(listOpportunities).mockRejectedValue(new Error("db down"));
     const res = await worker.fetch(authedReq("/app/opportunities"), makeEnv(), ctx);
     expect(res.status).toBe(503);
+  });
+});
+
+describe("queue side", () => {
+  it("is Individuals unless asked, for the list and the counts", async () => {
+    vi.mocked(listOpportunities).mockResolvedValue({ items: [], total: 0, offset: 0 });
+    for (const query of ["", "&side=dealer"]) {
+      await worker.fetch(authedReq(`/app/opportunities?view=all${query}`), makeEnv(), ctx);
+      await worker.fetch(authedReq(`/app/opportunities/counts?x=1${query}`), makeEnv(), ctx);
+    }
+    expect(vi.mocked(listOpportunities).mock.calls.map((call) => call[1].side)).toEqual(["individual", "dealer"]);
+    expect(vi.mocked(listOpportunityCounts).mock.calls.map((call) => call[1]?.side)).toEqual(["individual", "dealer"]);
+  });
+
+  it("rejects an unknown side", async () => {
+    for (const path of ["/app/opportunities?side=both", "/app/opportunities/counts?side=both"]) {
+      expect((await worker.fetch(authedReq(path), makeEnv(), ctx)).status).toBe(400);
+    }
   });
 });
 

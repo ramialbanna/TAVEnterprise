@@ -57,6 +57,23 @@ export function collectFacebookListingUrls(
   return urls;
 }
 
+/** Every seller profile URL in the batch, after stored sellers fill the blanks. */
+export function collectFacebookSellerUrls(
+  items: readonly unknown[],
+  adapterCtx: AdapterContext,
+  storedSellersByUrl?: ReadonlyMap<string, StoredSeller> | null,
+): string[] {
+  const urls = new Set<string>();
+  for (const item of items) {
+    const parsed = parseFacebookItem(item, adapterCtx);
+    if (!parsed.ok) continue;
+    const stored = storedSellerForListing(parsed.listing, storedSellersByUrl);
+    const { sellerUrl } = resolveListingSeller(parsed.listing, stored);
+    if (sellerUrl) urls.add(sellerUrl);
+  }
+  return [...urls];
+}
+
 export function storedSellerForListing(
   listing: Pick<NormalizedListingInput, "url">,
   storedSellersByUrl?: ReadonlyMap<string, StoredSeller> | null,

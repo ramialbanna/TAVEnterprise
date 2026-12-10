@@ -207,6 +207,35 @@ export async function loadBlockedSellerLookup(
   return { keys };
 }
 
+/** Keep each request's URL short: one key is about 60 characters. */
+const KNOWN_DEALER_KEY_CHUNK = 50;
+
+/**
+ * Which of these sellers are on the list. It asks only about the cars in hand, so
+ * every stored seller counts. `loadBlockedSellerLookup` reads the table in one
+ * go, and the Data API cuts that at 1,000 rows.
+ */
+export async function loadKnownDealerLookup(
+  db: SupabaseClient,
+  source: string,
+  sellerUrls: readonly string[],
+): Promise<BlockedSellerLookup | null> {
+  if (!isBlockedSellerScope(source)) return null;
+
+  const wanted = [...new Set(sellerUrls.flatMap((url) => listBlockedSellerKeys(url)))];
+  const keys = new Set<string>();
+  for (let i = 0; i < wanted.length; i += KNOWN_DEALER_KEY_CHUNK) {
+    const { data, error } = await db
+      .from("blocked_sellers")
+      .select("seller_key")
+      .eq("source", source)
+      .in("seller_key", wanted.slice(i, i + KNOWN_DEALER_KEY_CHUNK));
+    if (error) throw error;
+    for (const row of (data ?? []) as Array<{ seller_key: string }>) keys.add(row.seller_key);
+  }
+  return { keys };
+}
+
 export async function upsertBlockedSeller(
   db: SupabaseClient,
   input: UpsertBlockedSellerInput,

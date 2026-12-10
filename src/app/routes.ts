@@ -44,6 +44,7 @@ import {
   getOpportunityDetail,
 } from "../persistence/opportunities";
 import type { OpportunityListFilter, OpportunityType, OpportunitySort, OpportunityView, QueueEngine } from "../persistence/opportunities";
+import type { OpportunitySide } from "../persistence/opportunityQueueRows";
 import { listActiveUsers } from "../persistence/users";
 import { resolveAppUser } from "../auth/resolveAppUser";
 import { readBuyerEmail, TAV_USER_EMAIL_HEADER } from "../auth/userContext";
@@ -545,20 +546,32 @@ async function handleKpis(env: Env): Promise<Response> {
     };
   });
 
+  // Individuals only. Dealer cars are kept since ADR 0006 and would roughly double
+  // both totals. They are counted apart and taken off, which is a small index read.
   const leads = await block("leads", async () => {
-    const { count, error } = await db
-      .from("leads")
-      .select("*", { count: "exact", head: true });
-    if (error) throw error;
-    return { total: count ?? 0 };
+    const [all, dealers] = await Promise.all([
+      db.from("leads").select("*", { count: "exact", head: true }),
+      db
+        .from("leads")
+        .select("id, normalized_listings!inner(seller_type)", { count: "exact", head: true })
+        .eq("normalized_listings.seller_type", "dealer"),
+    ]);
+    if (all.error) throw all.error;
+    if (dealers.error) throw dealers.error;
+    return { total: (all.count ?? 0) - (dealers.count ?? 0) };
   });
 
   const listings = await block("listings", async () => {
-    const { count, error } = await db
-      .from("normalized_listings")
-      .select("*", { count: "exact", head: true });
-    if (error) throw error;
-    return { normalizedTotal: count ?? 0 };
+    const [all, dealers] = await Promise.all([
+      db.from("normalized_listings").select("*", { count: "exact", head: true }),
+      db
+        .from("normalized_listings")
+        .select("*", { count: "exact", head: true })
+        .eq("seller_type", "dealer"),
+    ]);
+    if (all.error) throw all.error;
+    if (dealers.error) throw dealers.error;
+    return { normalizedTotal: (all.count ?? 0) - (dealers.count ?? 0) };
   });
 
   return json({
@@ -1210,8 +1223,12 @@ async function handleOpportunitiesList(
   const engine = parseQueueEngine(url);
   if (engine === null) return json({ ok: false, error: "invalid_filter" }, 400);
 
+  const side = parseOpportunitySide(url);
+  if (side === null) return json({ ok: false, error: "invalid_filter" }, 400);
+
   const filter: OpportunityListFilter = {
     engine,
+    side,
     limit: parseOpportunityLimitParam(url.searchParams.get("limit")),
   };
 
@@ -1285,6 +1302,7 @@ async function handleOpportunitiesList(
     });
     log("app.opportunities.queue_read", {
       engine,
+      side,
       view: filter.view ?? null,
       total: page.total,
       duration_ms: Date.now() - startedAt,
@@ -1307,13 +1325,22 @@ function parseQueueEngine(url: URL): QueueEngine | null {
   return raw === "sql" || raw === "legacy" ? raw : null;
 }
 
+/** `?side=individual|dealer`. Individuals when not given, so dealer leads stay off the page. */
+function parseOpportunitySide(url: URL): OpportunitySide | null {
+  const raw = url.searchParams.get("side");
+  if (raw === null) return "individual";
+  return raw === "individual" || raw === "dealer" ? raw : null;
+}
+
 /**
  * GET /app/opportunities/counts — tab badges + "new today" without hydrating MaxBuy
  * or returning 500 list rows. Same view rules as GET /app/opportunities.
  */
 async function handleOpportunityCounts(request: Request, env: Env): Promise<Response> {
-  const engine = parseQueueEngine(new URL(request.url));
-  if (engine === null) return json({ ok: false, error: "invalid_filter" }, 400);
+  const url = new URL(request.url);
+  const engine = parseQueueEngine(url);
+  const side = parseOpportunitySide(url);
+  if (engine === null || side === null) return json({ ok: false, error: "invalid_filter" }, 400);
 
   let db: ReturnType<typeof getSupabaseClient>;
   try {
@@ -1328,11 +1355,13 @@ async function handleOpportunityCounts(request: Request, env: Env): Promise<Resp
     const startedAt = Date.now();
     const data = await listOpportunityCounts(db, {
       engine,
+      side,
       viewerUserId: user?.id,
       scraperReviewMode: env.SCRAPER_REVIEW_MODE === "true",
     });
     log("app.opportunity_counts.queue_read", {
       engine,
+      side,
       duration_ms: Date.now() - startedAt,
       kpi: true,
     });

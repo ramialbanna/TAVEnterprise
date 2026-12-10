@@ -275,10 +275,10 @@ Suite is **1537+ tests** (1 known fail in `opportunityWorkflow.test.ts` as of 20
 | **81** | **Scraper detail before Claude or GoLogin** — gallery + seller from build 0.0.6 | **High** | [x] **Live** Worker `2a216392` 2026-10-19. Mapper reads `details`, `primaryPhotoUrl`, `media.photos`, `customTitle`, and `subtitles`, and still accepts the old names. Clean make/model skips Claude. A dealership name or dealer seller type drops the car. GoLogin still runs for a name, a pfbid, or a blank seller. Secrets not touched. |
 | **72** | **Y/M/M/S completeness = MMR hit rate** — the main goal | **Critical** | [~] **90–91%** Oct 11–14 with Claude; **77–79%** Oct 19–21 after §81 skipped Claude on clean make/model. Fix `80a59d6` **live** Worker `9c0a15bf` 2026-10-21. Actions 7–9 **shipped** `6bcd175b`. |
 | **73** | **Vision identity (photos)** — eval first | **Critical** | [~] sample-only **green 2026-09-04**. The gallery now arrives (§81). Credits are in. 200-row Claude run **not started**. |
-| **71** | **AI dealer detection (pre-ingest)** | **High** | [~] **Gallery live** Worker `afd97231` 2026-10-19. Cap 20, including a clean make/model plus a profile URL. Do not tighten 0.85 until that call is scored. |
-| **76** | **Fail-open Facebook + Seller unchecked chip** — empty proxy must not blank the sheet | **High** | [x] **live** Worker `0543ff2e` + web `80fff9f`. Sheet 24h `ca0700d` / `b9cad046`. Enrich stays 1h. |
-| **74** | **Seller identity via GoLogin / logged-in FB** — fallback after §81 | **High** | [~] **48h soak closed 2026-09-07**. GoLogin only when the scraper did not send a profile id or a dealership. Failover **live on Fly 2026-10-19**: **08 → 09 → 01 → 02**, one at a time. 03–07 and 11 are not targets. Running profile is **08**. |
-| **69** | **Dealer seller blacklist** | **High** | [~] **URL keys only**. §81 stores a numeric profile id as `seller_url` and drops a named dealership. A name or `pfbid` is not a block key. |
+| **71** | **AI dealer detection (pre-ingest)** | **High** | [~] **Gallery live** Worker `afd97231` 2026-10-19. Cap 20, including a clean make/model plus a profile URL. Do not tighten 0.85 until that call is scored. With MMR first (ADR 0006, off) the photo check runs only on cars under MMR and never drops a car. |
+| **76** | **Fail-open Facebook + Seller unchecked chip** — empty proxy must not blank the sheet | **High** | [x] **live** Worker `0543ff2e` + web `80fff9f`. Sheet 24h `ca0700d` / `b9cad046`. Enrich stays 1h. With MMR first (ADR 0006, off) an unchecked seller is kept as `unknown`. |
+| **74** | **Seller identity via GoLogin / logged-in FB** — fallback after §81 | **High** | [~] **48h soak closed 2026-09-07**. GoLogin only when the scraper did not send a profile id or a dealership. Failover **live on Fly 2026-10-19**: **08 → 09 → 01 → 02**, one at a time. 03–07 and 11 are not targets. Running profile is **08**. With MMR first (ADR 0006, off) the Fly job must be redeployed first, so it stops marking known-dealer cars as bad leads. |
+| **69** | **Dealer seller blacklist** | **High** | [~] **URL keys only**. §81 stores a numeric profile id as `seller_url` and drops a named dealership. A name or `pfbid` is not a block key. With MMR first (ADR 0006, off) this is a known-dealer list: cars are kept as Dealerships. |
 | **68** | **Ingest throughput + fast validation playbook** | **High** | [x] stale `running` **done 2026-09-22** (88 closed). 30m close **live** Worker `8f682640`. Disk prune + VACUUM FULL **done**. |
 | **59** | **Max buy / YMMS linkage at ingest** — ingest MaxBuy shipped. Listing identity write-back is §78 | **High** | [~] |
 | **62** | **Listing mirror on detail** — 1536px photo + seller profile link | **Medium** | [~] seller URL + full-res photo in UI 2026-09-02. Gallery is no longer empty (§81); the mirror still shows one photo. |
@@ -287,7 +287,7 @@ Suite is **1537+ tests** (1 known fail in `opportunityWorkflow.test.ts` as of 20
 | **75** | **Supabase RLS** — lock `tav` from Data API anon/authenticated | **High** | [x] **live** migration `0075` 2026-09-21. Git `6f37651` pushed. No FORCE. Service role unchanged. |
 | **77** | **Queue list speed** — cheap counts + hydrate only the page | **High** | [x] **live** Worker `2aef5476` + web `b037386` 2026-09-17. Secrets not touched. |
 | **78** | **Ingest Cox identity write-back** — store the Y/M/M/S ingest priced; do not leave listing as parsed `glc 300` | **High** | [x] **live** Worker `6aeff6a4` 2026-09-21. Git catch-up **done**. Existing queue rows stay wrong until re-ingest. |
-| **80** | **Dealer detection without GoLogin or Claude** — phone, link, or copied description on 3 different cars | **High** | [x] **Live** Worker `53767701`. Migrations `0078` and `0080`. Repeat contact, buyer-flag memory, and copied description are in. Drops stay rare until ads contain a phone or a long shared blurb. |
+| **80** | **Dealer detection without GoLogin or Claude** — phone, link, or copied description on 3 different cars | **High** | [x] **Live** Worker `53767701`. Migrations `0078` and `0080`. Repeat contact, buyer-flag memory, and copied description are in. Drops stay rare until ads contain a phone or a long shared blurb. With MMR first (ADR 0006, off) these signals label the car as a dealer and never drop it. |
 
 Shipped and closed items are archived at the bottom.
 
@@ -670,6 +670,8 @@ Do not wire a production vision tier until this file has a real summary (text-on
 ---
 
 ## 82 — Second financing offer blacklists the seller
+
+**MMR first (ADR 0006):** when this is built, it should label the seller a dealer, not drop the car.
 
 **Opened:** 2026-10-27 · **Status:** [ ] not started · **Priority:** High · **Do not start until `details` is populated again.**
 
