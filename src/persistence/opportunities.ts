@@ -160,7 +160,7 @@ export type OpportunityView =
 /** `sql` reads the queue in one call. `legacy` is kept for one release to compare and roll back. */
 export type QueueEngine = "sql" | "legacy";
 
-export const DEFAULT_QUEUE_ENGINE: QueueEngine = "legacy";
+export const DEFAULT_QUEUE_ENGINE: QueueEngine = "sql";
 
 export interface OpportunityListFilter {
   engine?: QueueEngine;
@@ -727,31 +727,34 @@ export function matchesFlaggedLeads(row: Pick<OpportunityRow, "status">): boolea
   return row.status === "bad_lead";
 }
 
+function compareOpportunityRows(a: OpportunityRow, b: OpportunityRow, sort: OpportunitySort): number {
+  switch (sort) {
+    case "spread_desc": {
+      const diff = (b.spread ?? Number.NEGATIVE_INFINITY) - (a.spread ?? Number.NEGATIVE_INFINITY);
+      return diff !== 0 ? diff : (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
+    }
+    case "score_desc": {
+      const diff =
+        (b.finalScore ?? Number.NEGATIVE_INFINITY) - (a.finalScore ?? Number.NEGATIVE_INFINITY);
+      return diff !== 0 ? diff : (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
+    }
+    case "last_seen_desc":
+      return (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
+    case "received_desc":
+      return (b.receivedAt ?? "").localeCompare(a.receivedAt ?? "");
+    case "posted_desc":
+      return (b.postedAt ?? "").localeCompare(a.postedAt ?? "");
+    default:
+      return (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
+  }
+}
+
+/** Ties break on id. Pages load separately, so a loose order could repeat or skip cars. */
 export function sortOpportunityRows(
   rows: OpportunityRow[],
   sort: OpportunitySort = "last_seen_desc",
 ): void {
-  rows.sort((a, b) => {
-    switch (sort) {
-      case "spread_desc": {
-        const diff = (b.spread ?? Number.NEGATIVE_INFINITY) - (a.spread ?? Number.NEGATIVE_INFINITY);
-        return diff !== 0 ? diff : (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
-      }
-      case "score_desc": {
-        const diff =
-          (b.finalScore ?? Number.NEGATIVE_INFINITY) - (a.finalScore ?? Number.NEGATIVE_INFINITY);
-        return diff !== 0 ? diff : (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
-      }
-      case "last_seen_desc":
-        return (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
-      case "received_desc":
-        return (b.receivedAt ?? "").localeCompare(a.receivedAt ?? "");
-      case "posted_desc":
-        return (b.postedAt ?? "").localeCompare(a.postedAt ?? "");
-      default:
-        return (b.lastSeenAt ?? "").localeCompare(a.lastSeenAt ?? "");
-    }
-  });
+  rows.sort((a, b) => compareOpportunityRows(a, b, sort) || a.id.localeCompare(b.id));
 }
 
 function applyViewFilter(

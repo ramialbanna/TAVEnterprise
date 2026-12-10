@@ -71,7 +71,7 @@ vi.mock("../src/persistence/ingestRuns", () => ({
 }));
 
 vi.mock("../src/persistence/opportunities", () => ({
-  DEFAULT_QUEUE_ENGINE: "legacy",
+  DEFAULT_QUEUE_ENGINE: "sql",
   listOpportunities: vi.fn(),
   listOpportunityCounts: vi.fn(),
   getOpportunityDetail: vi.fn(),
@@ -1615,18 +1615,18 @@ describe("queue engine switch", () => {
   it("uses the default engine unless asked", async () => {
     vi.mocked(listOpportunities).mockResolvedValue(PAGE);
     await worker.fetch(authedReq("/app/opportunities?view=all"), makeEnv(), ctx);
-    expect(vi.mocked(listOpportunities).mock.calls[0]![1].engine).toBe("legacy");
+    expect(vi.mocked(listOpportunities).mock.calls[0]![1].engine).toBe("sql");
   });
 
-  it("passes engine=sql to the list and the counts", async () => {
+  it("passes engine=legacy to the list and the counts", async () => {
     vi.mocked(listOpportunities).mockResolvedValue(PAGE);
     vi.mocked(listOpportunityCounts).mockResolvedValue({
       needs_action: 0, mine: 0, worth_a_look: 0, scraper_review: 0, flagged_leads: 0, all: 0, new_today: 0,
     });
-    await worker.fetch(authedReq("/app/opportunities?view=all&engine=sql"), makeEnv(), ctx);
-    await worker.fetch(authedReq("/app/opportunities/counts?engine=sql"), makeEnv(), ctx);
-    expect(vi.mocked(listOpportunities).mock.calls[0]![1].engine).toBe("sql");
-    expect(vi.mocked(listOpportunityCounts).mock.calls[0]![1]?.engine).toBe("sql");
+    await worker.fetch(authedReq("/app/opportunities?view=all&engine=legacy"), makeEnv(), ctx);
+    await worker.fetch(authedReq("/app/opportunities/counts?engine=legacy"), makeEnv(), ctx);
+    expect(vi.mocked(listOpportunities).mock.calls[0]![1].engine).toBe("legacy");
+    expect(vi.mocked(listOpportunityCounts).mock.calls[0]![1]?.engine).toBe("legacy");
   });
 
   it("rejects an unknown engine", async () => {
