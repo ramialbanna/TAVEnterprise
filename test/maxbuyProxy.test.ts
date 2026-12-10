@@ -4,6 +4,9 @@ import { fireMaxbuyEvaluateBackground } from "../src/app/maxbuyProxy";
 import type { Env } from "../src/types/env";
 import { dispatchMaxbuy } from "../workers/maxbuy-worker/src/routes";
 
+// No test here reaches the database, and the real client can't be created on Node 20 (CI).
+vi.mock("../src/persistence/supabase", () => ({ getSupabaseClient: () => ({}) }));
+
 const SECRET = "maxbuy-secret";
 
 function envAnswering(answer: (request: Request) => Response | Promise<Response>): Env {
