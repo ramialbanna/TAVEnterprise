@@ -133,7 +133,7 @@ SELLER_CLASSIFY_ENABLED = "true"
 # Matches Cloudflare production (set in the dashboard 2026-10-10).
 SELLER_CLASSIFY_MODEL = "claude-haiku-5-5"
 # ADR 0006 - regions on MMR-first ingest, e.g. "dallas_tx" or "all". Empty = old order.
-MMR_FIRST_REGIONS = ""
+MMR_FIRST_REGIONS = "dallas_tx"
 [[env.production.kv_namespaces]]
 binding = "TAV_KV"
 id = "e61e291003f647a5ad0ffce778ac6631"

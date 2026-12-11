@@ -1,8 +1,8 @@
 # Plan: MMR first, and keep dealership leads
 
 **Date:** 2026-12-10
-**Status:** Phases 1 and 2 are live (PRs #85 and #86, 2026-12-10). Phase 3 is built and switched off:
-no region uses it yet. Phase 4 is not started.
+**Status:** Phases 1 to 3 are live (PRs #85, #86 and #87, 2026-12-10). Phase 3 runs in `dallas_tx`
+only, as a two-day trial from 2026-12-11. Phase 4 is not started.
 **Builds on:** the queue speed plan (PR #79), which becomes phase 2 here.
 
 ## In one paragraph
@@ -253,10 +253,11 @@ release.
 - The daily count per seller type is a query in the runbook, not a log line.
 - A car typed in by a buyer stays under Individuals, whoever sells it.
 
-**Open question:** dealers that only the photo check can spot stay "unknown" when the car is at or
-over MMR, so they show under Individuals, Unprocessed. On December 8 that check alone caught 3,041 of
-4,918 dealer cars (62%). Hiding unchecked cars at or over MMR from Unprocessed would fix it, but most
-individual cars at or over MMR would leave that tab too.
+**Decided 2026-12-11: unchecked cars at or over MMR show in Unprocessed.** Dealers that only the
+photo check can spot stay "unknown" when the car is at or over MMR, so they show under Individuals,
+Unprocessed. On December 8 that check alone caught 3,041 of 4,918 dealer cars (62%). Hiding unchecked
+cars at or over MMR would fix it, but most individual cars at or over MMR would leave that tab too,
+so they stay. In Dallas that is up to about 130 more cars a day.
 
 **Done when:** in the enabled regions no car is dropped for being a dealer, and every car under MMR
 is a lead with a seller type.
